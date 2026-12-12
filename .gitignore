@@ -1,0 +1,20 @@
+# 构建产物
+build/
+.gradle/
+app/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# 本机配置
+local.properties
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+captures/
+
+# 分析用的参考脚本
+reference_autojs.js

@@ -1,0 +1,69 @@
+package com.newv.miwalletauto;
+
+import android.webkit.JavascriptInterface;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+
+/** 注入到网页里的 JS 与本模块通信的桥。 */
+public class JsBridge {
+
+    /** 调试用：把页面结构落到文件，方便外部查看真实 DOM */
+    @JavascriptInterface
+    public void dump(String text) {
+        try {
+            File f = new File(HookEntry.appContext().getFilesDir(), "mwa_dom.txt");
+            try (FileOutputStream o = new FileOutputStream(f, true)) {
+                o.write(text.getBytes(StandardCharsets.UTF_8));
+                o.write("\n".getBytes(StandardCharsets.UTF_8));
+                o.getFD().sync();
+            }
+        } catch (Throwable t) {
+            HookEntry.log("dump failed: " + t);
+        }
+    }
+
+    @JavascriptInterface
+    public void log(String msg) {
+        HookEntry.log(msg);
+    }
+
+    /** 抓包（XHR / fetch 的请求与响应） */
+    @JavascriptInterface
+    public void capture(String json) {
+        Capture.write(json);
+    }
+
+    /** 一次运行结束的回调：ok / timeout / fail */
+    @JavascriptInterface
+    public void done(String result, String detail) {
+        HookEntry.log("DONE " + result + " " + detail);
+        int r = "ok".equals(result) ? 1 : ("timeout".equals(result) ? 0 : 2);
+        String cap = Capture.exportToDownloads();
+        String full = (detail == null ? "" : detail)
+                + (cap != null ? "｜抓包已存到 " + cap : "");
+        RunState.reportFromModule(r, full);
+        SilentRunner.onRunFinished();
+    }
+
+    @JavascriptInterface
+    public void progress(String msg) {
+        HookEntry.log("PROGRESS " + msg);
+        RunState.reportProgress(msg);
+    }
+
+    /** 账户当前可用时长（天），来自活动页的余额接口 */
+    @JavascriptInterface
+    public void balance(double days) {
+        HookEntry.log("BALANCE " + days);
+        RunState.reportBalance(days);
+    }
+
+    /** 本次开奖领到多少（小时） */
+    @JavascriptInterface
+    public void claim(double hours) {
+        HookEntry.log("CLAIM " + hours);
+        RunState.reportClaim(hours);
+    }
+}
