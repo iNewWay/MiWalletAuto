@@ -27,88 +27,65 @@ public class RunLauncher {
         final Context app = c.getApplicationContext() == null ? c : c.getApplicationContext();
         final String tag = force ? "手动运行：" : "定时运行：";
 
-        // 1. 静默唤醒（放子线程，避免 query 阻塞界面）
-        new Thread(() -> wakeQuietly(app, tag)).start();
-
-        final Handler h = new Handler(Looper.getMainLooper());
-
-        // 2. 钱包进程如果还活着（刚用过钱包），这样就能纯后台跑完，完全不弹界面
-        for (int k = 0; k < 3; k++) {
-            final int idx = k;
-            h.postDelayed(() -> sendStart(app, force), 1500L + idx * 3000L);
-        }
-
-        // 3. 8 秒内连一句回音都没有，说明进程不在，只能打开界面（会亮屏）
-        final boolean[] ack = {false};
-        final BroadcastReceiver r = new BroadcastReceiver() {
-            @Override
-            public void onReceive(Context ctx, Intent it) {
-                ack[0] = true;
+        // 全程后台：先让 root 把钱包进程悄悄叫起来（不显示任何界面），
+        // 进程就绪后连发几轮执行指令。这里不依赖任何延时存活，线程一开就跑。
+        new Thread(() -> {
+            String pid = rootWake(app, tag);
+            if (pid == null || pid.isEmpty()) {
+                HookLog.log(app, tag + "root 没能叫起钱包，本轮结束（不打开界面）");
+                return;
+            }
+            HookLog.log(app, tag + "钱包进程已就绪 pid=" + pid);
+            for (int k = 0; k < 4; k++) {
                 try {
-                    new java.io.File(app.getFilesDir(), "trigger").delete();
-                } catch (Throwable ignored) {
+                    Thread.sleep(k == 0 ? 2500L : 3000L);
+                } catch (InterruptedException ignored) {
                 }
+                sendStart(app, force);
+                HookLog.log(app, tag + "已发执行指令 #" + (k + 1));
             }
-        };
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                app.registerReceiver(r, new IntentFilter(RunState.ACTION_PROGRESS), Context.RECEIVER_EXPORTED);
-            } else {
-                app.registerReceiver(r, new IntentFilter(RunState.ACTION_PROGRESS));
-            }
-        } catch (Throwable ignored) {
-        }
-        h.postDelayed(() -> {
-            try { app.unregisterReceiver(r); } catch (Throwable ignored) {}
-            if (!ack[0]) {
-                // 钱包进程不在：用 root 直接把隐藏的活动页拉起来
-                HookLog.log(app, "钱包进程不在，改用 root 拉起活动页（仍是隐藏模式）");
-                openWalletUi(app);
-                // 界面起来后再补几发，保证接收器注册好之后能接到
-                for (int k = 0; k < 8; k++) {
-                    final int idx = k;
-                    h.postDelayed(() -> sendStart(app, force), 4000L + idx * 4000L);
-                }
-            } else {
-                HookLog.log(app, "钱包在后台直接接单，全程未打开界面");
-            }
-        }, 8000L);
+        }, "mwa-launch").start();
     }
 
-    /** 不显示界面的唤醒方式。抛异常也说明进程被拉起了，所以一律当作成功。 */
-    private static void wakeQuietly(Context c, String tag) {
-        long t0 = System.currentTimeMillis();
-        String[] uris = {
-                "content://com.mipay.wallet.sls_provider/",
-                "content://com.mipay.wallet.petres/",
-        };
-        for (String u : uris) {
-            try {
-                Cursor cu = c.getContentResolver().query(Uri.parse(u), null, null, null, null);
-                if (cu != null) cu.close();
-                HookLog.log(c, tag + "静默唤醒完成 " + (System.currentTimeMillis() - t0) + "ms（" + u + "）");
-                return;
-            } catch (Throwable t) {
-                HookLog.log(c, tag + "唤醒尝试 " + u + " -> " + t.getClass().getSimpleName());
-            }
-        }
-        // 最后一个办法：绑定钱包对外导出的服务，把进程拉起来（不显示任何界面）
+    /** 用 root 拉起钱包进程（不显示界面），并顺手把这个进程设成不易被回收。返回 pid，失败返回空串。 */
+    private static String rootWake(Context c, String tag) {
         try {
-            Intent bi = new Intent("com.xiaomi.action.MIPAY");
-            bi.setPackage(WALLET_PKG);
-            boolean ok = c.bindService(bi, new android.content.ServiceConnection() {
-                @Override
-                public void onServiceConnected(android.content.ComponentName name, android.os.IBinder b) {
-                    HookLog.log(c, "钱包服务已连上（进程已拉起）");
-                }
-
-                @Override
-                public void onServiceDisconnected(android.content.ComponentName name) {
-                }
-            }, Context.BIND_AUTO_CREATE);
-            HookLog.log(c, tag + "绑定钱包服务 -> " + ok);
+            java.io.File sh = new java.io.File(c.getCacheDir(), "mwa_wake.sh");
+            String script =
+                    "content query --uri content://com.mipay.wallet.petres/ >/dev/null 2>&1\n"
+                            + "sleep 1\n"
+                            + "P=$(pidof com.mipay.wallet)\n"
+                            + "if [ -z \"$P\" ]; then\n"
+                            + "  content query --uri content://com.mipay.wallet.sls_provider/ >/dev/null 2>&1\n"
+                            + "  sleep 1\n"
+                            + "  P=$(pidof com.mipay.wallet)\n"
+                            + "fi\n"
+                            + "if [ -n \"$P\" ]; then\n"
+                            + "  echo -1000 > /proc/$P/oom_score_adj 2>/dev/null\n"
+                            + "fi\n"
+                            + "echo \"pid=$P\"\n";
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(sh);
+            fo.write(script.getBytes("UTF-8"));
+            fo.close();
+            try {
+                sh.setReadable(true, false);
+            } catch (Throwable ignored) {
+            }
+            Process p = Runtime.getRuntime().exec(
+                    new String[]{"/system/bin/su", "-c", "sh " + sh.getAbsolutePath()});
+            java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream()));
+            String line;
+            String pid = "";
+            while ((line = br.readLine()) != null) {
+                if (line.startsWith("pid=")) pid = line.substring(4).trim();
+            }
+            br.close();
+            p.waitFor();
+            return pid;
         } catch (Throwable t) {
-            HookLog.log(c, tag + "绑定钱包服务失败: " + t.getClass().getSimpleName());
+            HookLog.log(c, tag + "root 拉起异常：" + t.getClass().getSimpleName());
+            return "";
         }
     }
 

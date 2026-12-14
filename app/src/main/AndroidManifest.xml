@@ -12,6 +12,7 @@
     <!-- 有悬浮窗权限，系统才允许从后台拉起钱包的活动页（否则会被后台启动限制拦下） -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <application
         android:allowBackup="false"
@@ -34,6 +35,11 @@
         <receiver
             android:name=".AlarmReceiver"
             android:exported="false" />
+
+        <service
+            android:name=".RunService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <receiver
             android:name=".DoneReceiver"

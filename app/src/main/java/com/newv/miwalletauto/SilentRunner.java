@@ -102,24 +102,10 @@ public class SilentRunner {
         sRunStart = now;
         sLastStart = now;
         new Handler(Looper.getMainLooper()).post(() -> {
-            // 冷启动（进程刚拉起、真实页面还没开过）时三个原生接口是空的，
-            // 后台 WebView 会被风控拦。办法：先拉一个「不亮屏的活动页容器」，
-            // 让真实 WebView 把接口注册好，再去后台跑。
-            if (!sIfaces.containsKey("MiFiJsBridge")
-                    && System.currentTimeMillis() - sWarmAt > 10_000L) {
-                HookEntry.log("cold start: warm up via activity");
-                launchWarmActivity(ctx);
-                // 如果用户/系统顺手把钱包首页也顶上来了，2.5 秒后收掉，只留隐藏的活动页
-                new Handler(Looper.getMainLooper()).postDelayed(
-                        () -> finishActivityLike("MiFinanceActivity"), 2500L);
-                new Handler(Looper.getMainLooper()).postDelayed(() -> doTrigger(ctx, reason), 4500L);
-                return;
-            }
+            // 不再打开真实活动页预热：那一步会把钱包界面顶到前台。
+            // 直接建隐藏 WebView，缺的原生接口由 ensureIfaces() 反射补上。
             if (!sIfaces.containsKey("MiFiJsBridge")) {
-                // App 那边已经先把活动页容器拉起来了，等它把接口注册完
-                HookEntry.log("cold start: warm activity already launched, wait");
-                new Handler(Looper.getMainLooper()).postDelayed(() -> doTrigger(ctx, reason), 4500L);
-                return;
+                HookEntry.log("cold start: no warm activity, reflect bridges and run hidden webview");
             }
             doTrigger(ctx, reason);
         });

@@ -1,0 +1,102 @@
+package com.newv.miwalletauto;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+
+/**
+ * 定时任务的「保活壳」。
+ *
+ * HyperOS 会把刚被闹钟叫起来的 App 很快回收，原来在广播里等 8 秒再动手，
+ * 结果进程早就没了。改成：广播一进来就起这个前台服务，
+ * 由它去拉起钱包、发执行指令，本身一直活到任务结束（或 3 分钟后自己退场）。
+ */
+public class RunService extends Service {
+
+    private static final String CH_ID = "mwa_run";
+    private static final int NOTI_ID = 2101;
+    private static final long MAX_ALIVE = 180_000L;
+
+    private BroadcastReceiver mDone;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        createChannel();
+        try {
+            startForeground(NOTI_ID, buildNotification());
+        } catch (Throwable t) {
+            HookLog.log(this, "前台服务启动失败：" + t);
+        }
+        mDone = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                HookLog.log(RunService.this, "任务已结束，保活服务退出");
+                stopSelf();
+            }
+        };
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(mDone, new IntentFilter(RunState.ACTION_DONE), Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(mDone, new IntentFilter(RunState.ACTION_DONE));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        boolean force = intent != null && intent.getBooleanExtra("force", false);
+        HookLog.log(this, "保活服务启动 force=" + force);
+        RunLauncher.launch(this, force);
+        new Handler(Looper.getMainLooper()).postDelayed(this::stopSelf, MAX_ALIVE);
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        try {
+            if (mDone != null) unregisterReceiver(mDone);
+        } catch (Throwable ignored) {
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT < 26) return;
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        NotificationChannel ch = new NotificationChannel(CH_ID, "后台自动领取", NotificationManager.IMPORTANCE_MIN);
+        ch.setShowBadge(false);
+        ch.enableVibration(false);
+        ch.setSound(null, null);
+        nm.createNotificationChannel(ch);
+    }
+
+    private Notification buildNotification() {
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                ? new Notification.Builder(this, CH_ID)
+                : new Notification.Builder(this);
+        b.setContentTitle("正在后台领取会员时长")
+                .setContentText("不用管它，跑完会自动消失")
+                .setSmallIcon(android.R.drawable.stat_notify_sync)
+                .setOngoing(true)
+                .setPriority(Notification.PRIORITY_MIN);
+        return b.build();
+    }
+}
