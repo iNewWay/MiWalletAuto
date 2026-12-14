@@ -45,10 +45,42 @@ public class RunState {
             i.putExtra("result", result);
             i.putExtra("detail", detail == null ? "" : detail);
             i.putExtra("time", System.currentTimeMillis());
-            ctx.sendBroadcast(i);
+            // 后台播放在 HyperOS 上经常只送到第一发或直接被丢弃，多补几发提高到达率
+            for (int k = 0; k < 3; k++) {
+                try {
+                    ctx.sendBroadcast(i);
+                } catch (Throwable ignoredM) {
+                }
+                if (k < 2) {
+                    try {
+                        Thread.sleep(400L);
+                    } catch (Throwable ignoredM) {
+                    }
+                }
+            }
         } catch (Throwable t) {
             HookEntry.log("report fail: " + t);
         }
+    }
+
+    /** 用 root 把结果写到 App 自己的 files 目录（跨进程不同 UID，普通写不了）。 */
+    private static void writeFallback(int result, String detail) throws Exception {
+        String b64 = android.util.Base64.encodeToString(
+                (detail == null ? "" : detail).getBytes("UTF-8"), android.util.Base64.NO_WRAP);
+        StringBuilder sb = new StringBuilder();
+        sb.append("cat > /data/data/com.newv.miwalletauto/files/last_result.txt <<'MWAEOF'\n")
+                .append(System.currentTimeMillis()).append('\n')
+                .append(result).append('\n')
+                .append(b64).append('\n')
+                .append("MWAEOF\n")
+                .append("chmod 660 /data/data/com.newv.miwalletauto/files/last_result.txt\n");
+        java.io.File sh = new java.io.File(HookEntry.appContext().getCacheDir(), "mwa_res.sh");
+        java.io.FileOutputStream fo = new java.io.FileOutputStream(sh);
+        fo.write(sb.toString().getBytes("UTF-8"));
+        fo.close();
+        Process p = Runtime.getRuntime().exec(
+                new String[]{"/system/bin/su", "-c", "sh " + sh.getAbsolutePath()});
+        p.waitFor();
     }
 
     public static void reportProgress(String msg) {

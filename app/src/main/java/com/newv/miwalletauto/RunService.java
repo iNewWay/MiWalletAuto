@@ -28,6 +28,66 @@ public class RunService extends Service {
 
     private BroadcastReceiver mDone;
     private android.os.PowerManager.WakeLock mWake;
+    private final Handler mPoll = new Handler(Looper.getMainLooper());
+    private long mStartAt = 0L;
+    private boolean mPolling = false;
+
+    /** 钱包进程把结果写在它自己的 files 里；后台广播常被系统丢掉，
+     *  所以这里用 root 每 3 秒去读一次，读到就收工。 */
+    private final Runnable mPollTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!mPolling) return;
+            new Thread(() -> {
+                String txt = rootCat("/data/data/com.mipay.wallet/files/mwa_result.txt");
+                boolean handled = false;
+                if (txt != null && !txt.isEmpty()) {
+                    String[] lines = txt.trim().split("\n");
+                    if (lines.length >= 3) {
+                        try {
+                            long at = Long.parseLong(lines[0].trim());
+                            int result = Integer.parseInt(lines[1].trim());
+                            String detail = new String(android.util.Base64.decode(lines[2].trim(),
+                                    android.util.Base64.NO_WRAP), "UTF-8");
+                            if (at >= mStartAt - 5000L) {
+                                Prefs.markRun(RunService.this, result, detail);
+                                if (result == 1) Prefs.markSuccess(RunService.this, detail);
+                                HookLog.log(RunService.this, "取到结果 result=" + result);
+                                rootCat("rm -f /data/data/com.mipay.wallet/files/mwa_result.txt");
+                                handled = true;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+                boolean h = handled;
+                mPoll.post(() -> {
+                    if (h) {
+                        HookLog.log(RunService.this, "任务已结束，保活服务退出");
+                        stopSelf();
+                    } else if (mPolling) {
+                        mPoll.postDelayed(mPollTask, 3000L);
+                    }
+                });
+            }).start();
+        }
+    };
+
+    private static String rootCat(String path) {
+        try {
+            Process p = Runtime.getRuntime().exec(new String[]{"/system/bin/su", "-c", "cat " + path});
+            java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line).append('\n');
+            br.close();
+            p.waitFor();
+            return sb.length() == 0 ? null : sb.toString();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
 
     @Override
     public void onCreate() {
@@ -71,13 +131,23 @@ public class RunService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         boolean force = intent != null && intent.getBooleanExtra("force", false);
         HookLog.log(this, "保活服务启动 force=" + force);
+        mStartAt = System.currentTimeMillis();
         RunLauncher.launch(this, force);
+        if (!mPolling) {
+            mPolling = true;
+            mPoll.postDelayed(mPollTask, 8000L);
+        }
         new Handler(Looper.getMainLooper()).postDelayed(this::stopSelf, MAX_ALIVE);
         return START_NOT_STICKY;
     }
 
     @Override
     public void onDestroy() {
+        mPolling = false;
+        try {
+            mPoll.removeCallbacksAndMessages(null);
+        } catch (Throwable ignored) {
+        }
         try {
             if (mDone != null) unregisterReceiver(mDone);
         } catch (Throwable ignored) {

@@ -167,7 +167,27 @@ public class MainActivity extends Activity {
 
     // ---------------- 状态刷新 ----------------
 
+    /** 读模块侧用 root 落下的结果文件（广播丢失时的兜底），更新界面状态。 */
+    private void applyPendingResult() {
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), "last_result.txt");
+            if (!f.exists()) return;
+            java.util.List<String> lines = java.nio.file.Files.readAllLines(f.toPath());
+            f.delete();
+            if (lines.size() < 3) return;
+            long at = Long.parseLong(lines.get(0).trim());
+            int result = Integer.parseInt(lines.get(1).trim());
+            String detail = new String(android.util.Base64.decode(lines.get(2).trim(),
+                    android.util.Base64.NO_WRAP), "UTF-8");
+            if (at <= Prefs.lastRunAt(this)) return;
+            Prefs.markRun(this, result, detail);
+            if (result == 1) Prefs.markSuccess(this, detail);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private void refresh() {
+        applyPendingResult();
         boolean runOn = Prefs.autoRun(this);
         boolean done = Prefs.doneToday(this);
         int h = Prefs.autoHour(this), m = Prefs.autoMinute(this);

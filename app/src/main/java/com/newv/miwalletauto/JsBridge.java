@@ -43,8 +43,31 @@ public class JsBridge {
         String cap = Capture.exportToDownloads();
         String full = (detail == null ? "" : detail)
                 + (cap != null ? "｜抓包已存到 " + cap : "");
+        // 先落在钱包自己的 files 里：App 端会用 root 主动来取，
+        // 后台广播经常被系统丢掉，这条路更稳。
+        writeResultFile(r, full);
         RunState.reportFromModule(r, full);
         SilentRunner.onRunFinished();
+    }
+
+    private void writeResultFile(int r, String detail) {
+        try {
+            java.io.File f = new java.io.File(HookEntry.appContext().getFilesDir(), "mwa_result.txt");
+            String b64 = android.util.Base64.encodeToString(
+                    (detail == null ? "" : detail).getBytes(StandardCharsets.UTF_8),
+                    android.util.Base64.NO_WRAP);
+            String txt = System.currentTimeMillis() + "\n" + r + "\n" + b64 + "\n";
+            try (FileOutputStream o = new FileOutputStream(f, false)) {
+                o.write(txt.getBytes(StandardCharsets.UTF_8));
+                o.getFD().sync();
+            }
+            try {
+                f.setReadable(true, false);
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable t) {
+            HookEntry.log("write result file fail: " + t);
+        }
     }
 
     @JavascriptInterface
