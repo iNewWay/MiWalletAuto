@@ -60,6 +60,12 @@ public class JsBridge {
         RunState.reportBalance(days);
     }
 
+    /** 页面上按 CSS 坐标点一下（真实触摸，用于唤起激励视频这类只认真实手势的按钮） */
+    @JavascriptInterface
+    public void tap(float x, float y) {
+        SilentRunner.tapAt(x, y);
+    }
+
     /** 本次开奖领到多少（小时） */
     @JavascriptInterface
     public void claim(double hours) {

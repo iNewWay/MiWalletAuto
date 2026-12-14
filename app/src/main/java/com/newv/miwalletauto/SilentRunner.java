@@ -327,6 +327,41 @@ public class SilentRunner {
         }
     }
 
+    /** 用真实触摸事件去点页面坐标（CSS px）。
+     *  合成的 JS click 是 isTrusted=false，广告/激励视频这类会直接忽略，
+     *  所以这里走 WebView.dispatchTouchEvent，页面看到的就是一次真手指点击。 */
+    public static void tapAt(final float xCss, final float yCss) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            final WebView w = sWv;
+            if (w == null) { HookEntry.log("native tap: no webview"); return; }
+            try {
+                float d = w.getResources().getDisplayMetrics().density;
+                final float x = xCss * d, y = yCss * d;
+                final long t0 = android.os.SystemClock.uptimeMillis();
+                android.view.MotionEvent down = android.view.MotionEvent.obtain(
+                        t0, t0, android.view.MotionEvent.ACTION_DOWN, x, y, 0);
+                down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                w.dispatchTouchEvent(down);
+                down.recycle();
+                HookEntry.log("native tap down " + Math.round(x) + "," + Math.round(y));
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    try {
+                        android.view.MotionEvent up = android.view.MotionEvent.obtain(
+                                t0, t0 + 80, android.view.MotionEvent.ACTION_UP, x, y, 0);
+                        up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                        w.dispatchTouchEvent(up);
+                        up.recycle();
+                        HookEntry.log("native tap up");
+                    } catch (Throwable t) {
+                        HookEntry.log("native tap up fail: " + t);
+                    }
+                }, 80L);
+            } catch (Throwable t) {
+                HookEntry.log("native tap fail: " + t);
+            }
+        });
+    }
+
     /** 一次任务结束：关掉页面，释放资源。 */
     public static void onRunFinished() {
         sRunning = false;

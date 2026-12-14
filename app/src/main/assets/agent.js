@@ -8,6 +8,39 @@
 (function () {
   if (window.top !== window) return;
 
+  // ---------------- 补设备信息（隐藏 WebView 里页面采集为空，广告接口会报“oaid不能为空”） ----------------
+  // 真实钱包页面的 _deviceInfos 里带 oaid / androidId 等，缺了广告平台就不给广告，
+  // 点「看10秒 领会员」会静默失败。这里把空的 _deviceInfos={} 补成完整设备信息。
+  (function () {
+    var DEVINFO = '{"country":"CN","deviceMarketName":"Xiaomi+15+Ultra","release":"17","channel":"xiaomi","language":"zh","versionName":"6.116.0.5795.2759","isTablet":"false","nonPersonalized":"false","model":"25019PNF3C","isMiui":"true","networkType":"WIFI","brand":"Xiaomi","androidId":"eee85d0ab46c85c0","oaid":"6c9f54ab08041a9f","app":"com.mipay.wallet","totalMem":"15476012","xiaomiRomVersionCode":"4","incremental":"OS4.0.4.0.XOACNXM","versionCode":"20577702","miuiVersionName":"V816","cpuAbi":"arm64-v8a","system":"1","sdk":"37","device":"xuanyuan","os":"Android","packageName":"com.mipay.wallet"}';
+    var enc = encodeURIComponent(DEVINFO);
+    function fix(b) {
+      if (typeof b !== 'string' || b.length === 0) return b;
+      if (b.indexOf('_deviceInfos=%7B%7D') >= 0) return b.replace(/_deviceInfos=%7B%7D/g, '_deviceInfos=' + enc);
+      if (b.indexOf('_deviceInfos={}') >= 0) return b.replace(/_deviceInfos=\{\}/g, '_deviceInfos=' + enc);
+      return b;
+    }
+    try {
+      var _send = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.send = function (body) {
+        try { body = fix(body); } catch (e) {}
+        return _send.call(this, body);
+      };
+    } catch (e) {}
+    try {
+      var _fetch = window.fetch;
+      if (_fetch) {
+        window.fetch = function (input, init) {
+          try {
+            if (init && typeof init.body === 'string') init.body = fix(init.body);
+            else if (typeof input === 'string') input = input.replace('_deviceInfos=%7B%7D', '_deviceInfos=' + enc);
+          } catch (e) {}
+          return _fetch.apply(this, arguments);
+        };
+      }
+    } catch (e) {}
+  })();
+
   // ---------------- 桥 ----------------
   function L(s) { try { if (window.mwAuto && window.mwAuto.log) window.mwAuto.log(String(s)); } catch (e) {} }
   function CAP(o) { try { if (window.mwAuto && window.mwAuto.capture) window.mwAuto.capture(JSON.stringify(o)); } catch (e) {} }
@@ -36,6 +69,12 @@
       if (!v) return;
       var n = (v.availableBalance != null ? v.availableBalance : v.currentBalance);
       if (n == null) return;
+      var st = window.__MWA;
+      if (st) {
+        var d = Number(n) / 100;
+        if (st.balFirst == null) st.balFirst = d;
+        st.balLast = d;
+      }
       BAL(Number(n) / 100);
     } catch (e) {}
   }
@@ -146,6 +185,15 @@
   }
 
   // ---------------- 工具 ----------------
+  // 真实触摸点击：激励视频这类按钮只认真手势（isTrusted），合成 click 会被忽略
+  function tapNative(el) {
+    try {
+      var r = el.getBoundingClientRect();
+      var x = r.left + r.width / 2, y = r.top + r.height / 2;
+      if (window.mwAuto && window.mwAuto.tap) { window.mwAuto.tap(x, y); L('native tap request ' + Math.round(x) + ',' + Math.round(y)); }
+    } catch (e) {}
+  }
+
   function bodyText() {
     try { return String((document.body && document.body.innerText) || '').replace(/[\s\u00a0]+/g, ' ').trim(); }
     catch (e) { return ''; }
@@ -395,11 +443,11 @@
   }
 
   // 风控拦截：页面直接拒绝服务，再点也没用，立刻收尾并说清原因
-  if (/钱包版本过低|账号或设备存在异常/.test(text)) {
+  if (/钱包版本过低|账号或设备存在异常/.test(text) && !/看10秒|去领取|领会员/.test(text)) {
     if (!S.riskReported) {
       S.riskReported = 1;
-      L('RISK blocked by page');
-      finish('fail', '被活动页风控拦住了（提示要授权虚拟身份ID），这一轮没做成');
+      L('RISK blocked by page | text=' + String(text || '').replace(/\s+/g, ' ').slice(0, 200));
+      finish('fail', '被活动页拦住了（页面提示要升级钱包或账号异常），这一轮没做成');
     }
     return;
   }
@@ -459,6 +507,7 @@
       S.lastBtnText = targetTx;
       say('第 ' + S.rounds + ' 轮领取：' + targetTx);
       click(target);
+      tapNative(target);
       S.actions++;
       S.videoAt = now();
       setPhase('video');
@@ -476,8 +525,8 @@
   if (S.phase === 'video') {
     var passed = now() - (S.videoAt || now());
     if (!S.dumpVideo && passed > 3500) { S.dumpVideo = 1; DUMP('VIDEO r' + (S.rounds || 0)); }
-    if (passed < 16000) {              // 播放中：只做开奖和关浮层，不打断
-      if (closeNoise()) return;
+    if (passed < 16000) {              // 播放中：只做开奖，绝不关任何东西，避免打断激励广告
+      reap();
       return;
     }
     if (/做任务 ?领时长|今日会员已领取/.test(bodyText())) {
@@ -590,7 +639,15 @@
       }
       L('scan end: items=' + items.length + ' snippet=' + text.slice(0, 160));
       say('剩下的任务都不适合自动做');
-      finish('ok', (S.claim ? '今天领到 ' + S.claim + ' 会员时长' : '今天的会员时长已领好') + '，剩下的任务都是下载或邀请好友，已跳过');
+      var gotHours = S.claim || 0;
+      if (!gotHours && S.balFirst != null && S.balLast != null && S.balLast > S.balFirst) {
+        gotHours = Math.round((S.balLast - S.balFirst) * 24 * 10) / 10;
+      }
+      if (gotHours > 0) {
+        finish('ok', '今天领到 ' + gotHours + ' 会员时长，剩下的任务都是下载或邀请好友，已跳过');
+      } else {
+        finish('fail', '今天活动页没放出广告（页面自己提示广告没匹配到），这一轮没领到，明天再试');
+      }
       return;
     }
 

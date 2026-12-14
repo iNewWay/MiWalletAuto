@@ -27,6 +27,7 @@ public class RunService extends Service {
     private static final long MAX_ALIVE = 180_000L;
 
     private BroadcastReceiver mDone;
+    private android.os.PowerManager.WakeLock mWake;
 
     @Override
     public void onCreate() {
@@ -36,6 +37,18 @@ public class RunService extends Service {
             startForeground(NOTI_ID, buildNotification());
         } catch (Throwable t) {
             HookLog.log(this, "前台服务启动失败：" + t);
+        }
+        // 半夜手机在休眠：必须自己把 CPU 按住，否则线程会被冻住好几分钟
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null) {
+                mWake = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "mwa:run");
+                mWake.setReferenceCounted(false);
+                mWake.acquire(MAX_ALIVE + 60_000L);
+                HookLog.log(this, "已持 CPU 唤醒锁");
+            }
+        } catch (Throwable t) {
+            HookLog.log(this, "唤醒锁没拿到：" + t);
         }
         mDone = new BroadcastReceiver() {
             @Override
@@ -67,6 +80,10 @@ public class RunService extends Service {
     public void onDestroy() {
         try {
             if (mDone != null) unregisterReceiver(mDone);
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (mWake != null && mWake.isHeld()) mWake.release();
         } catch (Throwable ignored) {
         }
         super.onDestroy();

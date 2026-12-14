@@ -38,7 +38,7 @@ public class RunLauncher {
             HookLog.log(app, tag + "钱包进程已就绪 pid=" + pid);
             for (int k = 0; k < 4; k++) {
                 try {
-                    Thread.sleep(k == 0 ? 2500L : 3000L);
+                    Thread.sleep(k == 0 ? 800L : 3000L);
                 } catch (InterruptedException ignored) {
                 }
                 sendStart(app, force);
@@ -52,7 +52,12 @@ public class RunLauncher {
         try {
             java.io.File sh = new java.io.File(c.getCacheDir(), "mwa_wake.sh");
             String script =
-                    "content query --uri content://com.mipay.wallet.petres/ >/dev/null 2>&1\n"
+                    // 半夜手机在深度休眠：先把自己和钱包临时拉出休眠名单，否则 CPU 被冻、网络被断
+                    "cmd deviceidle tempwhitelist -d 600000 com.newv.miwalletauto >/dev/null 2>&1\n"
+                            + "cmd deviceidle tempwhitelist -d 600000 com.mipay.wallet >/dev/null 2>&1\n"
+                            + "am set-standby-bucket com.newv.miwalletauto active >/dev/null 2>&1\n"
+                            + "am set-standby-bucket com.mipay.wallet active >/dev/null 2>&1\n"
+                            + "content query --uri content://com.mipay.wallet.petres/ >/dev/null 2>&1\n"
                             + "sleep 1\n"
                             + "P=$(pidof com.mipay.wallet)\n"
                             + "if [ -z \"$P\" ]; then\n"
