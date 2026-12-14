@@ -419,7 +419,8 @@
   if (S.phase !== 'browse') {
     var path = '';
     try { path = location.pathname || ''; } catch (e) {}
-    var onActivity = /\/mp\/activity\/videoActivity$/.test(path) || path === '/mp/activity/videoActivity';
+    var onActivity = /\/mp\/activity\/videoActivity$/.test(path) || path === '/mp/activity/videoActivity'
+            || /\/mp\/activity\/videoActivity\/noAdFallback/.test(path);
     if (!onActivity) {
       if (!S.offPage) { S.offPage = 1; L('off-activity page, idle: ' + path); }
       return;
@@ -456,6 +457,26 @@
   if (openRedPacket()) return;
   if (S.phase !== 'browse' && reap()) return;
 
+  // 兜底浏览页（没有广告时官方给的「浏览本页面10秒领 1~6 小时」页面）：
+  // 停留够 10 秒再回活动页，奖励会在活动页弹出「开」
+  try {
+    if ((location.pathname || '').indexOf('noAdFallback') >= 0) {
+      var fbPassed = now() - (S.fbAt || now());
+      if (fbPassed < 13000) {
+        scrollSim();
+        return;
+      }
+      L('fallback page done (' + Math.round(fbPassed / 1000) + 's), back to activity');
+      say('浏览完成，回活动页领时长');
+      S.fbAt = 0;
+      saveS();
+      location.href = 'https://m.jr.airstarfinance.net/mp/activity/videoActivity'
+        + '?from=mipay_indexcard_TVcard&_noDarkMode=true&_transparentNaviBar=true'
+        + '&_statusBarHeight=127&mwaSilent=1';
+      return;
+    }
+  } catch (e) {}
+
   // ---- 阶段 1：判断今日是否已领 + 多轮「再看X秒继续领会员」 ----
   if (S.phase === 'check') {
     var adBtn = q('.ad-btn-wrap') || q('.center-btn');
@@ -490,6 +511,19 @@
     }
 
     if (target) {
+      // 「看10秒 领会员」：点它其实是打开官方兜底浏览页（没广告时给 1~6 小时）。
+      // 隐藏 WebView 里点按钮唤不起原生跳转，所以直接打开那个页面，停够时间再回来。
+      if (/^看\d+秒/.test(targetTx) && (S.fbTries || 0) < 2) {
+        S.fbTries = (S.fbTries || 0) + 1;
+        S.fbAt = now();
+        saveS();
+        L('goto noAdFallback try#' + S.fbTries);
+        say('进入浏览领时长页面');
+        location.href = 'https://m.jr.airstarfinance.net/mp/activity/videoActivity/noAdFallback'
+          + '?_transparentNaviBar=true&_noDarkMode=true&_darkBg=true&_actionBarColor=000000'
+          + '&from=GamerAether_adtask&_statusBarHeight=127&mwaSilent=1';
+        return;
+      }
       if ((S.rounds || 0) >= 6) {
         S.videoDone = true;
         say('已连续领 6 轮，收尾');
