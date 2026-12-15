@@ -263,9 +263,10 @@
       if (r.top < -4 || r.bottom > vh + 4) continue;      // 必须整个在视口里
       var t = txt(el);
       if (!t || t.length > 30) continue;
+      if (/开提醒/.test(t)) continue;   // 「开提醒」是个小开关，不是领会员的入口，永远不点
       var sc = 1;
       if (/领会员|点击领|继续领|看\d+秒|领时长/.test(t)) sc += 10;
-      if (/今日会员已领取|开提醒/.test(t)) sc += 3;
+      if (/今日会员已领取/.test(t)) sc += 3;
       if (r.top > vh * 0.25) sc += 2;
       // .ad-btn-wrap 才是按钮本身；.center-btn 是外层容器，innerText 会把弹窗文字一起吞进来
       if ((el.className || '').indexOf('center-btn') >= 0) sc -= 4;
@@ -409,45 +410,105 @@
 
   // 大红包「领取奖励」弹窗：開字是图片，DOM 里没有文字，只能按区域点
   // 这个弹窗出现＝浏览任务已经做完了，只差把「開」点一下，别再跳任何网页。
-  function redPacketOn() {
-    var pop = q('.popup-main');
-    if (pop && visible(pop)) return pop;
-    var mask = q('.mask-main');
-    if (mask && visible(mask)) return q('.popup-main') || q('.popup-wrap');
-    var wrap = q('.popup-wrap');
-    if (wrap && visible(wrap)) return wrap;
+  // 坑：同一套弹窗在 DOM 里有多份模板副本，querySelector 取到的常常是隐藏的那一份，
+  // 于是屏幕上明明开着「领取奖励」，程序却判成"没有弹窗"。必须遍历全部节点，
+  // 按「有尺寸 + 文字像领奖」来挑真正显示出来的那一个。
+  function redPacketEl() {
+    var list = qa('.popup-main,.popup-wrap,.mask-main');
+    var best = null, bestA = 0;
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      var t = txt(e);
+      if (!t || t.length > 90) continue;
+      if (!/领取奖励|恭喜获得|视频会员时长|开红包/.test(t)) continue;
+      var r = e.getBoundingClientRect();
+      if (r.width < 100 || r.height < 100) continue;
+      var a = r.width * r.height;
+      if (a > bestA) { bestA = a; best = e; }
+    }
+    if (best) return best;
+    // 兜底：这个弹窗是挂在主按钮 .center-btn 里面的，容器文字带上「领取奖励」就说明它开着
+    var cbs = qa('.center-btn');
+    for (var j = 0; j < cbs.length; j++) {
+      var tt = txt(cbs[j]);
+      if (!/领取奖励/.test(tt)) continue;
+      var pops = [];
+      try { pops = Array.prototype.slice.call(cbs[j].querySelectorAll('.popup-main,.popup-wrap')); } catch (e2) {}
+      for (var k = 0; k < pops.length; k++) {
+        var pr = pops[k].getBoundingClientRect();
+        if (pr.width > 80 && pr.height > 80) return pops[k];
+      }
+      if (S.rpDiag !== 2) { S.rpDiag = 2; L('rp: center-btn 有「领取奖励」但弹窗节点没尺寸'); }
+    }
     return null;
   }
+  function redPacketOn() { return redPacketEl(); }
 
   function openRedPacket() {
-    var pop = redPacketOn();
+    var pop = redPacketEl();
     if (!pop) {
       if (S.rpWhy !== 'off') { S.rpWhy = 'off'; L('rp: 没有开奖弹窗'); }
       return false;
     }
     var pt = txt(pop);
     if (!pt) { try { pt = String(pop.textContent || '').replace(/[\s\u00a0]+/g, ' ').trim(); } catch (e) {} }
-    if (!/领取|获得|恭喜|会员时长|小时|天/.test(pt)) {
+    if (!/领取|获得|恭喜|会员时长|小时|天|開|开/.test(pt)) {
       if (S.rpWhy !== 'other') { S.rpWhy = 'other'; L('rp: other popup "' + pt.slice(0, 40) + '"'); }
       return false;
     }
     S.rpWhy = '';
-    if (!S.dumpRP) { S.dumpRP = 1; DUMP('REDPACKET'); }
-    var t = now();
-    if (S.rpAt && t - S.rpAt < 5000) {           // 开奖动画播完再读数字
-      var bt = q('.back-time');
-      if (bt) {
-        var v = txt(bt);
-        if (v && !/^\s*0\s*小时\s*$/.test(v)) {
-          S.claim = v;
-          var hh = toHours(v);
-          if (hh > 0 && hh !== S.claimH) { S.claimH = hh; L('claim read ' + v); }
-          saveS();
+    if (!S.dumpRP) {
+      S.dumpRP = 1;
+      DUMP('REDPACKET');
+      // 把弹窗里每个节点的 class 和位置都记下来，「開」是图片，只能靠位置定位
+      try {
+        var kids = pop.querySelectorAll('*'), info = [];
+        for (var x = 0; x < kids.length && x < 40; x++) {
+          var kr = kids[x].getBoundingClientRect();
+          info.push(kids[x].tagName + '.' + String(kids[x].className || '').slice(0, 30)
+            + '[' + Math.round(kr.left) + ',' + Math.round(kr.top) + ',' + Math.round(kr.width) + 'x' + Math.round(kr.height) + ']');
         }
+        L('rp kids: ' + info.join(' | '));
+      } catch (e) {}
+    }
+    var t = now();
+    // 先读弹窗上的数字：显示「0小时」是还没开的红包，出现正数就是已经领到了
+    var bts = qa('.back-time');
+    for (var bi = 0; bi < bts.length; bi++) {
+      var v = txt(bts[bi]);
+      if (v && !/^\s*0\s*小时\s*$/.test(v)) {
+        S.claim = v;
+        var hh = toHours(v);
+        if (hh > 0 && hh !== S.claimH) { S.claimH = hh; L('claim read ' + v); }
+        saveS();
+        break;
       }
+    }
+    if (S.rpAt && t - S.rpAt < 5000) return true;   // 开奖动画播完再动
+    // 弹窗里的「0小时 / 视频会员时长」说明是还没开的红包；读到非 0 的数字就是已经领到了
+    if (S.claimH > 0) {
+      // 领到就关窗收尾，别在已经领完的恭喜页上乱点
+      var cl = q('.popup-close');
+      if (cl && visible(cl)) { click(cl); tapNative(cl); L('rp: 领到了 ' + (S.claim || '') + '，关窗'); }
+      else {
+        var c2 = findTextButton(/^(开心收下|知道了|关闭|确定)$/, null);
+        if (c2) { click(c2.el); tapNative(c2.el); L('rp: 领到了 ' + (S.claim || '') + '，收下'); }
+      }
+      L('rp: 已领到 ' + S.claimH + ' 小时，收尾');
+      wrapUp('已经领到时长');
       return true;
     }
-    if ((S.rpCount || 0) >= 6) return false;
+    if ((S.rpCount || 0) >= 10) return false;
+    // 「開」在 DOM 里就是这张图：img.open-icon（红包正中的开字）
+    var icon = null;
+    try { icon = pop.querySelector('img.open-icon,.open-icon,[class*="open-icon"]'); } catch (e) {}
+    if (icon && visible(icon)) {
+      S.rpAt = t; S.rpCount = (S.rpCount || 0) + 1;
+      var ir = icon.getBoundingClientRect();
+      L('red packet open-icon ' + Math.round(ir.left + ir.width / 2) + ',' + Math.round(ir.top + ir.height / 2));
+      click(icon); tapNative(icon); saveS(); say('开红包');
+      return true;
+    }
     var b = findTextButton(/^(開|开)$/, null);
     if (b) {
       S.rpAt = t; S.rpCount = (S.rpCount || 0) + 1;
@@ -455,8 +516,9 @@
       return true;
     }
     var r = pop.getBoundingClientRect();
-    // 「開」是图片，DOM 里没有节点；按钮落在红包中下部，先按最可能的位置点，不行再上下校正
-    var pts = [[0.5, 0.45], [0.5, 0.55], [0.5, 0.38], [0.5, 0.62], [0.5, 0.48], [0.5, 0.70]];
+    // 找不到 open-icon 时按位置猜：实测开字中心在弹窗纵向 0.45 附近
+    var pts = [[0.5, 0.45], [0.5, 0.50], [0.5, 0.40], [0.5, 0.55], [0.5, 0.60],
+               [0.5, 0.35], [0.5, 0.65], [0.5, 0.48], [0.5, 0.70], [0.5, 0.42]];
     var n = S.rpCount || 0;
     var px = r.left + r.width * pts[n % pts.length][0];
     var py = r.top + r.height * pts[n % pts.length][1];
@@ -510,6 +572,20 @@
   var ready = /兑换会员|做任务|玩家视界|领会员/.test(text);
   if (!ready && S.phase === 'wait') return;
 
+  // 开奖 / 领奖优先级最高，任何页面、任何阶段都先处理
+  // 开奖弹窗一出现就只做一件事：把「開」点开。奖励是浏览任务做完才发的，
+  // 弹窗就是最后一步，绝不能再跳网页、也不能点弹窗以外的任何东西。
+  if (redPacketOn()) {
+    // 弹窗开着就只干一件事：点「開」。点不到也继续等下一次 tick，
+    // 绝不再去点背景按钮、更不许跳网页（跳到漫画页就是这个原因）。
+    if (!openRedPacket() && (S.rpCount || 0) >= 10 && !S.rpDone) {
+      S.rpDone = 1;
+      L('rp: 点了 10 次都没动静，收尾');
+      wrapUp('领奖弹窗点不开');
+    }
+    return;
+  }
+
   // 只在本活动页干活；跳到记录页/榜单页/外部页一律不动（浏览阶段例外，它要自己回来）
   if (S.phase !== 'browse') {
     var path = '';
@@ -548,15 +624,6 @@
     return;
   }
 
-  // 开奖 / 领奖优先级最高，任何阶段先处理
-  // 开奖弹窗一出现就只做一件事：把「開」点开。奖励是浏览任务做完才发的，
-  // 弹窗就是最后一步，绝不能再跳网页、也不能点弹窗以外的任何东西。
-  if (redPacketOn()) {
-    if (openRedPacket()) return;
-    if ((S.rpCount || 0) < 6) return;
-    if (!S.rpDone) { S.rpDone = 1; L('rp: 点了 6 次都没动静，先按已点处理'); }
-  }
-  if (openRedPacket()) return;
   if (manualClaim()) return;
   if (S.phase !== 'browse' && reap()) return;
 
@@ -597,8 +664,9 @@
     L('check ad-btn="' + t1 + '" disabled=' + dis + ' y=' + (pb ? Math.round(pb.r.top) : -1) + ' round=' + (S.rounds || 0));
     if (!S.dumpCheck) { S.dumpCheck = 1; DUMP('CHECK r' + (S.rounds || 0)); }
 
-    // 终态：今日已领满（按钮变「开提醒」，或按钮不存在时页面写明不漏领 / 今日会员已领取）
-    if (/开提醒|会员不漏领|今日会员已领取/.test(t1) || (!t1 && /开提醒|今日会员已领取/.test(text))) {
+    // 唯一的结束判断：按钮变成「今日会员已领取」。
+    // 「开提醒」只是旁边一个小开关（开关提醒用的），跟领没领到没有半点关系，绝不能拿来判断。
+    if (/今日会员已领取/.test(t1) || (!t1 && /今日会员已领取/.test(text))) {
       S.videoDone = true;
       say('今天的会员时长已经领好了');
       var grew0 = (S.balFirst != null && S.balLast != null && S.balLast > S.balFirst)
@@ -673,18 +741,14 @@
         saveS();
         return;
       }
-      // 点了 9 秒页面没任何变化：走官方兜底浏览页（浏览 10 秒领 1~6 小时），回来再点领取
+      // 点了页面没任何变化：绝不主动跳网页（用户明确要求别去看漫画页），
+      // 大概率是领奖弹窗已经开着、只是这一拍没抓到，歇一会儿再点一次。
       S.tapAt = 0; S.tapTx = '';
-      if ((S.fbTries || 0) < 5) {
-        S.fbTries = (S.fbTries || 0) + 1;
-        S.fbAt = tNow2;
-        try { localStorage.setItem('__MWA_FB', String(S.fbAt)); } catch (e) {}
-        saveS();
-        L('goto noAdFallback try#' + S.fbTries);
-        say('进入浏览领时长页面');
-        location.href = 'https://m.jr.airstarfinance.net/mp/activity/videoActivity/noAdFallback'
-          + '?_transparentNaviBar=true&_noDarkMode=true&_darkBg=true&_actionBarColor=000000'
-          + '&from=GamerAether_adtask&_statusBarHeight=127&mwaSilent=1';
+      S.fbTries = (S.fbTries || 0) + 1;
+      saveS();
+      if (S.fbTries < 6) {
+        L('no response, retry #' + S.fbTries);
+        say('页面没反应，再等等');
         return;
       }
       S.videoDone = true;
