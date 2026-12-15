@@ -339,6 +339,25 @@
     return false;
   }
 
+  // 点完「点击领会员」常常先弹一个小窗，里面才是真正能领的「手动领会员」，
+  // 点它才直接弹红包。不点这个，页面就一直停在小窗上，最后判成“没广告”。
+  function manualClaim() {
+    var t = now();
+    if (S.manualAt && t - S.manualAt < 2500) return true;   // 点完给页面一点反应时间
+    if ((S.manualTries || 0) > 6) return false;
+    var f = findTextButton(/^(手动领会员|手动领取|手动领|立即领取|立即领会员|直接领取|领取会员时长)$/, null);
+    if (!f) return false;
+    S.manualTries = (S.manualTries || 0) + 1;
+    S.manualAt = t;
+    L('manual claim: "' + f.t + '" #' + S.manualTries);
+    say('点「' + f.t + '」');
+    click(f.el);
+    tapNative(f.el);
+    S.actions++;
+    saveS();
+    return true;
+  }
+
   // 大红包「领取奖励」弹窗：開字是图片，DOM 里没有文字，只能按区域点
   function openRedPacket() {
     var pop = q('.popup-main') || q('.popup-wrap');
@@ -461,6 +480,7 @@
 
   // 开奖 / 领奖优先级最高，任何阶段先处理
   if (openRedPacket()) return;
+  if (manualClaim()) return;
   if (S.phase !== 'browse' && reap()) return;
 
   // 兜底浏览页（没有广告时官方给的「浏览本页面10秒领 1~6 小时」页面）：
@@ -536,12 +556,20 @@
 
     if (target) {
       var tNow2 = now();
+      // 领够几轮就收，别一直空转
+      if ((S.rounds || 0) >= 6) {
+        S.videoDone = true;
+        say('领了几轮，收尾');
+        setPhase('tasks', 'round limit');
+        return;
+      }
       // 文案变了，说明上一下点有效，重新排队
       if (S.tapTx && targetTx !== S.tapTx) { S.tapAt = 0; S.tapTx = ''; }
       if (!S.tapAt) {
         S.tapAt = tNow2;
         S.tapTx = targetTx;
         S.rounds = (S.rounds || 0) + 1;
+        S.manualTries = 0;
         L('tap "' + targetTx + '" r' + S.rounds);
         say('点「' + String(targetTx).slice(0, 10) + '」');
         click(target);
@@ -557,7 +585,7 @@
           return;
         }
       } catch (e) {}
-      if (tNow2 - S.tapAt < 9000) {
+      if (tNow2 - S.tapAt < 13000) {
         if (S.tick % 5 === 0) L('wait after tap ' + Math.round((tNow2 - S.tapAt) / 1000) + 's');
         return;
       }
