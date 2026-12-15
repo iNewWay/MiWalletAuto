@@ -34,6 +34,13 @@ public class HookEntry implements IXposedHookLoadPackage {
     private static final Map<WebView, Boolean> ATTACHED =
             Collections.synchronizedMap(new WeakHashMap<>());
 
+    /** 最近一次被注入的真实活动页 WebView（触摸注入要用它，隐藏 WebView 那个是 null） */
+    private static volatile WebView sLastRealWv = null;
+
+    static WebView lastRealWebView() {
+        return sLastRealWv;
+    }
+
     static void log(String msg) {
         String s = msg == null ? "" : msg;
         Log.i(TAG, s);
@@ -99,6 +106,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                     try {
                         WebView wv = (WebView) param.thisObject;
                         log("loadUrl: " + param.args[0]);
+                        if (wv != SilentRunner.sWv) sLastRealWv = wv;
                         // 记录真实钱包 WebView 的 UA，供隐藏 WebView 对齐
                         try {
                             if (SilentRunner.sWv != wv) {

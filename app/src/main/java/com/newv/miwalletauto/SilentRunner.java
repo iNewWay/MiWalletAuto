@@ -102,12 +102,9 @@ public class SilentRunner {
         sRunStart = now;
         sLastStart = now;
         new Handler(Looper.getMainLooper()).post(() -> {
-            // 不再打开真实活动页预热：那一步会把钱包界面顶到前台。
-            // 直接建隐藏 WebView，缺的原生接口由 ensureIfaces() 反射补上。
-            if (!sIfaces.containsKey("MiFiJsBridge")) {
-                HookEntry.log("cold start: no warm activity, reflect bridges and run hidden webview");
-            }
-            doTrigger(ctx, reason);
+            // 隐藏 WebView 没有钱包自己的登录态，任务接口会全部 401，所以改由真实活动页来跑：
+            // 活动页由 App 侧 root 拉起（熄屏时不亮屏），这里只等页面加载后由注入循环推进。
+            HookEntry.log("run armed, waiting for real activity webview (" + reason + ")");
         });
     }
 
@@ -332,7 +329,7 @@ public class SilentRunner {
      *  所以这里走 WebView.dispatchTouchEvent，页面看到的就是一次真手指点击。 */
     public static void tapAt(final float xCss, final float yCss) {
         new Handler(Looper.getMainLooper()).post(() -> {
-            final WebView w = sWv;
+            final WebView w = sWv != null ? sWv : HookEntry.lastRealWebView();
             if (w == null) { HookEntry.log("native tap: no webview"); return; }
             try {
                 float d = w.getResources().getDisplayMetrics().density;

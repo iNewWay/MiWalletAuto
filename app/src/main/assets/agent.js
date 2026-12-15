@@ -269,6 +269,7 @@
       L('agent start');
     } else {
       S.tick = 0; S.done = false;
+      S.deadline = now() + 6 * 60 * 1000;
       L('agent resume @ ' + S.phase + ' (rounds=' + (S.rounds || 0) + ')');
     }
   }
@@ -281,7 +282,10 @@
         rounds: S.rounds, lastBtnText: S.lastBtnText, videoAt: S.videoAt,
         taskAt: S.taskAt, browseAt: S.browseAt, browseFrom: S.browseFrom,
         backTries: S.backTries, taskList: S.taskList, reapTry: S.reapTry,
-        reapSkip: S.reapSkip, lastLog: S.lastLog
+        reapSkip: S.reapSkip, lastLog: S.lastLog,
+        fbAt: S.fbAt, fbTries: S.fbTries, tapAt: S.tapAt, claim: S.claim, claimH: S.claimH,
+        offPage: S.offPage, riskReported: S.riskReported,
+        balFirst: S.balFirst, balLast: S.balLast
       }));
     } catch (e) {}
   }
@@ -402,6 +406,7 @@
 
   // ---------------- 主流程 ----------------
   S.tick++;
+  if (S.tick % 10 === 0) L('hb tick=' + S.tick + ' phase=' + S.phase + ' p=' + (location.pathname || ''));
   if (S.done) return;
   if (now() > S.deadline) {
     finish('timeout', '跑得有点久，先收尾了');
@@ -461,14 +466,22 @@
   // 停留够 10 秒再回活动页，奖励会在活动页弹出「开」
   try {
     if ((location.pathname || '').indexOf('noAdFallback') >= 0) {
-      var fbPassed = now() - (S.fbAt || now());
+      var fbSaved = 0;
+      try { fbSaved = parseFloat(localStorage.getItem('__MWA_FB') || '0') || 0; } catch (e) {}
+      var fbBase = Math.max(S.fbAt || 0, fbSaved) || now();
+      if (fbBase > now()) fbBase = now();
+      S.fbAt = fbBase;
+      if (!fbSaved) { try { localStorage.setItem('__MWA_FB', String(fbBase)); } catch (e) {} }
+      var fbPassed = now() - fbBase;
       if (fbPassed < 13000) {
+        if (S.tick % 5 === 0) L('fb stay ' + Math.round(fbPassed / 1000) + 's');
         scrollSim();
         return;
       }
       L('fallback page done (' + Math.round(fbPassed / 1000) + 's), back to activity');
       say('浏览完成，回活动页领时长');
       S.fbAt = 0;
+      try { localStorage.removeItem('__MWA_FB'); } catch (e) {}
       saveS();
       location.href = 'https://m.jr.airstarfinance.net/mp/activity/videoActivity'
         + '?from=mipay_indexcard_TVcard&_noDarkMode=true&_transparentNaviBar=true'
@@ -485,11 +498,15 @@
     L('check ad-btn="' + t1 + '" disabled=' + dis + ' round=' + (S.rounds || 0));
     if (!S.dumpCheck) { S.dumpCheck = 1; DUMP('CHECK r' + (S.rounds || 0)); }
 
-    // 终态：今日已领满（按钮变「开提醒」，或页面写明不漏领）
-    if (/开提醒|会员不漏领/.test(t1) || /开提醒/.test(text)) {
+    // 终态：今日已领满（按钮变「开提醒」，或页面写明不漏领 / 今日会员已领取）
+    if (/开提醒|会员不漏领|今日会员已领取/.test(t1) || /开提醒|今日会员已领取/.test(text)) {
       S.videoDone = true;
       say('今天的会员时长已经领好了');
-      finish('ok', (S.claim ? '领到 ' + S.claim + ' 会员时长' : '今天的会员时长已经领好了') + '，明天这个点再来');
+      var grew0 = (S.balFirst != null && S.balLast != null && S.balLast > S.balFirst)
+          ? Math.round((S.balLast - S.balFirst) * 24 * 10) / 10 : 0;
+      finish('ok', grew0 > 0
+        ? '今天领到 ' + grew0 + ' 小时会员时长，明天这个点再来'
+        : '今天的会员时长已经领好了（页面显示今日已领取），明天这个点再来');
       return;
     }
     if (/今日会员已领取|明天再来|做任务 ?领时长/.test(text) && !/再看|继续领会员/.test(t1)) {
@@ -514,8 +531,26 @@
       // 「看10秒 领会员」：点它其实是打开官方兜底浏览页（没广告时给 1~6 小时）。
       // 隐藏 WebView 里点按钮唤不起原生跳转，所以直接打开那个页面，停够时间再回来。
       if (/^看\d+秒/.test(targetTx) && (S.fbTries || 0) < 2) {
-        S.fbTries = (S.fbTries || 0) + 1;
-        S.fbAt = now();
+        var tNow = now();
+        // 先真实点一下：只有原生触摸才唤得起官方兜底浏览页，站点认这种“人点的”流程
+        if (!S.tapAt) {
+          S.tapAt = tNow;
+          S.fbTries = (S.fbTries || 0) + 1;
+          L('tap 看N秒 #' + S.fbTries);
+          say('点开浏览领时长');
+          click(target);
+          tapNative(target);
+          saveS();
+          return;
+        }
+        if (tNow - S.tapAt < 9000) {
+          if (S.tick % 5 === 0) L('wait native jump ' + Math.round((tNow - S.tapAt) / 1000) + 's');
+          return;
+        }
+        // 点完没跳转，就自己打开官方兜底页
+        S.tapAt = 0;
+        S.fbAt = tNow;
+        try { localStorage.setItem('__MWA_FB', String(S.fbAt)); } catch (e) {}
         saveS();
         L('goto noAdFallback try#' + S.fbTries);
         say('进入浏览领时长页面');

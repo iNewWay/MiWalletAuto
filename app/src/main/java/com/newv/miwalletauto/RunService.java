@@ -26,6 +26,8 @@ public class RunService extends Service {
     private static final int NOTI_ID = 2101;
     private static final long MAX_ALIVE = 180_000L;
 
+    static Context sCtx = null;
+
     private BroadcastReceiver mDone;
     private android.os.PowerManager.WakeLock mWake;
     private final Handler mPoll = new Handler(Looper.getMainLooper());
@@ -74,6 +76,14 @@ public class RunService extends Service {
     };
 
     private static String rootCat(String path) {
+        // 直接 su -c cat 在这台机器上会被拦成空串，改由 root 写文件再本读
+        if (path.startsWith("/data/data/com.mipay.wallet/files/mwa_result.txt")) {
+            try {
+                return SuCopy.pull(RunService.sCtx, path, "svc_last_result.txt");
+            } catch (Throwable t) {
+                return null;
+            }
+        }
         try {
             Process p = Runtime.getRuntime().exec(new String[]{"/system/bin/su", "-c", "cat " + path});
             java.io.BufferedReader br = new java.io.BufferedReader(
@@ -92,6 +102,7 @@ public class RunService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        sCtx = getApplicationContext();
         createChannel();
         try {
             startForeground(NOTI_ID, buildNotification());

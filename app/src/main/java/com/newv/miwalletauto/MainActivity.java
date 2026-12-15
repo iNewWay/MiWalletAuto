@@ -167,13 +167,14 @@ public class MainActivity extends Activity {
 
     // ---------------- 状态刷新 ----------------
 
-    /** 读模块侧用 root 落下的结果文件（广播丢失时的兜底），更新界面状态。 */
+    /** 读模块侧落下的结果文件（广播丢失时的兜底），更新界面状态。
+     *  后台被系统冻结时广播会丢，所以先让 root 把钱包进程写的结果搬过来。 */
     private void applyPendingResult() {
+        SuCopy.pull(this, "/data/data/com.mipay.wallet/files/mwa_result.txt", "last_result.txt");
         try {
             java.io.File f = new java.io.File(getFilesDir(), "last_result.txt");
             if (!f.exists()) return;
             java.util.List<String> lines = java.nio.file.Files.readAllLines(f.toPath());
-            f.delete();
             if (lines.size() < 3) return;
             long at = Long.parseLong(lines.get(0).trim());
             int result = Integer.parseInt(lines.get(1).trim());
@@ -181,6 +182,7 @@ public class MainActivity extends Activity {
                     android.util.Base64.NO_WRAP), "UTF-8");
             if (at <= Prefs.lastRunAt(this)) return;
             Prefs.markRun(this, result, detail);
+            HookLog.log(this, "已读到钱包结果 result=" + result + " detail=" + detail);
             if (result == 1) Prefs.markSuccess(this, detail);
         } catch (Throwable ignored) {
         }

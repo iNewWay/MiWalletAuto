@@ -68,6 +68,12 @@ public class RunLauncher {
                             + "if [ -n \"$P\" ]; then\n"
                             + "  echo -1000 > /proc/$P/oom_score_adj 2>/dev/null\n"
                             + "fi\n"
+                            // 关键：把活动页用 root 直接打开。熄屏时不会点亮屏幕，
+                            // 但 WebView 带的是钱包自己的登录态，任务接口才不是 401。
+                            + "am start -n com.mipay.wallet/com.xiaomi.jr.scaffold.LinkableActivity"
+                            + " -e url 'https://m.jr.airstarfinance.net/mp/activity/videoActivity"
+                            + "?from=mipay_indexcard_TVcard&_noDarkMode=true&_transparentNaviBar=true&mwaSilent=1'"
+                            + " >/dev/null 2>&1\n"
                             + "echo \"pid=$P\"\n";
             java.io.FileOutputStream fo = new java.io.FileOutputStream(sh);
             fo.write(script.getBytes("UTF-8"));
