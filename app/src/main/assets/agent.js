@@ -187,6 +187,7 @@
   // ---------------- 工具 ----------------
   // 真实触摸点击：激励视频这类按钮只认真手势（isTrusted），合成 click 会被忽略
   function tapNative(el, dx, dy) {
+    if (remindEl(el)) { L('skip 提醒元素 tap'); return; }
     try {
       var r = el.getBoundingClientRect();
       var x = r.left + r.width / 2 + (dx || 0), y = r.top + r.height / 2 + (dy || 0);
@@ -212,7 +213,12 @@
       return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity || 1) > 0.05;
     } catch (e) { return false; }
   }
+  // 「开提醒」这类跟提醒有关的东西一律不碰：不管哪段逻辑选中了它，这里直接拦下
+  function remindEl(el) {
+    try { return !!el && /提醒/.test(txt(el)); } catch (e) { return false; }
+  }
   function click(el) {
+    if (remindEl(el)) { L('skip 提醒元素'); return false; }
     try {
       var r = el.getBoundingClientRect();
       var x = r.left + r.width / 2, y = r.top + r.height / 2;
@@ -262,8 +268,8 @@
       if (r.width < 60 || r.height < 20) continue;
       if (r.top < -4 || r.bottom > vh + 4) continue;      // 必须整个在视口里
       var t = txt(el);
-      if (!t || t.length > 30) continue;
-      if (/开提醒/.test(t)) continue;   // 「开提醒」是个小开关，不是领会员的入口，永远不点
+      if (t.length > 30) continue;
+      if (/提醒/.test(t)) continue;   // 「开提醒」只是个小开关，一律不碰
       var sc = 1;
       if (/领会员|点击领|继续领|看\d+秒|领时长/.test(t)) sc += 10;
       if (/今日会员已领取/.test(t)) sc += 3;
@@ -280,7 +286,10 @@
         var r2 = e2.getBoundingClientRect();
         if (r2.width < 60) continue;
         var t2 = txt(e2);
-        if (t2 && t2.length <= 30) { best = { el: e2, t: t2, r: r2 }; break; }
+        if (!t2 || t2.length > 30) continue;
+        if (/提醒/.test(t2)) continue;   // 兜底这里也不许碰提醒
+        best = { el: e2, t: t2, r: r2 };
+        break;
       }
     }
     return best;
@@ -677,7 +686,7 @@
       return;
     }
     var target = null, targetTx = '';
-    if (adBtn && !dis && /领|看|秒|视频/.test(t1) && !/开提醒|下载|邀请/.test(t1)) {
+    if (adBtn && !dis && /领|看|秒|视频/.test(t1) && !/提醒|下载|邀请/.test(t1)) {
       target = adBtn; targetTx = t1;
     }
     if (!target) {
