@@ -329,6 +329,7 @@
         continue;
       }
       click(f.el);
+      tapNative(f.el);
       S.actions++;
       L('reap ' + key + ' #' + S.reapTry[key]);
       say(cd.label + '：' + f.t);
@@ -362,7 +363,7 @@
     var b = findTextButton(/^(開|开)$/, null);
     if (b) {
       S.rpAt = t; S.rpCount = (S.rpCount || 0) + 1;
-      click(b.el); L('red packet text 開'); saveS(); say('开红包');
+      click(b.el); tapNative(b.el); L('red packet text 開'); saveS(); say('开红包');
       return true;
     }
     var r = pop.getBoundingClientRect();
@@ -375,7 +376,7 @@
     if (!el) return false;
     S.rpAt = t; S.rpCount = n + 1;
     L('red packet tap ' + Math.round(px) + ',' + Math.round(py) + ' <' + el.tagName + '.' + (el.className || '') + '>');
-    click(el); saveS(); say('开红包');
+    click(el); try { if (window.mwAuto && window.mwAuto.tap) window.mwAuto.tap(px, py); } catch (e) {} saveS(); say('开红包');
     return true;
   }
 
@@ -526,30 +527,45 @@
         '.task-list-entry');
       if (again) { target = again.el; targetTx = again.t; }
     }
+    if (!target) {
+      // 浏览完 10 秒后按钮会变成「领取 / 立即领取」，这一下就是领时长的关键
+      var got = findTextButton(/^(领取|可领取|点击领取|立即领取|领取奖励|领时长|领取会员时长)$/,
+        '.ad-btn-wrap,.center-btn,.task-list-entry');
+      if (got) { target = got.el; targetTx = got.t; }
+    }
 
     if (target) {
-      // 「看10秒 领会员」：点它其实是打开官方兜底浏览页（没广告时给 1~6 小时）。
-      // 隐藏 WebView 里点按钮唤不起原生跳转，所以直接打开那个页面，停够时间再回来。
-      if (/^看\d+秒/.test(targetTx) && (S.fbTries || 0) < 2) {
-        var tNow = now();
-        // 先真实点一下：只有原生触摸才唤得起官方兜底浏览页，站点认这种“人点的”流程
-        if (!S.tapAt) {
-          S.tapAt = tNow;
-          S.fbTries = (S.fbTries || 0) + 1;
-          L('tap 看N秒 #' + S.fbTries);
-          say('点开浏览领时长');
-          click(target);
-          tapNative(target);
-          saveS();
+      var tNow2 = now();
+      // 文案变了，说明上一下点有效，重新排队
+      if (S.tapTx && targetTx !== S.tapTx) { S.tapAt = 0; S.tapTx = ''; }
+      if (!S.tapAt) {
+        S.tapAt = tNow2;
+        S.tapTx = targetTx;
+        S.rounds = (S.rounds || 0) + 1;
+        L('tap "' + targetTx + '" r' + S.rounds);
+        say('点「' + String(targetTx).slice(0, 10) + '」');
+        click(target);
+        tapNative(target);
+        S.actions++;
+        saveS();
+        return;
+      }
+      // 原生页（广告页 / 官方浏览页）盖在上面时别打断，等它自己回来
+      try {
+        if (document.visibilityState && document.visibilityState !== 'visible') {
+          if (S.tick % 5 === 0) L('native page on top, waiting');
           return;
         }
-        if (tNow - S.tapAt < 9000) {
-          if (S.tick % 5 === 0) L('wait native jump ' + Math.round((tNow - S.tapAt) / 1000) + 's');
-          return;
-        }
-        // 点完没跳转，就自己打开官方兜底页
-        S.tapAt = 0;
-        S.fbAt = tNow;
+      } catch (e) {}
+      if (tNow2 - S.tapAt < 9000) {
+        if (S.tick % 5 === 0) L('wait after tap ' + Math.round((tNow2 - S.tapAt) / 1000) + 's');
+        return;
+      }
+      // 点了 9 秒页面没任何变化：走官方兜底浏览页（浏览 10 秒领 1~6 小时），回来再点领取
+      S.tapAt = 0; S.tapTx = '';
+      if ((S.fbTries || 0) < 2) {
+        S.fbTries = (S.fbTries || 0) + 1;
+        S.fbAt = tNow2;
         try { localStorage.setItem('__MWA_FB', String(S.fbAt)); } catch (e) {}
         saveS();
         L('goto noAdFallback try#' + S.fbTries);
@@ -559,27 +575,9 @@
           + '&from=GamerAether_adtask&_statusBarHeight=127&mwaSilent=1';
         return;
       }
-      if ((S.rounds || 0) >= 6) {
-        S.videoDone = true;
-        say('已连续领 6 轮，收尾');
-        setPhase('tasks', 'round limit');
-        return;
-      }
-      // 同一按钮点了没变化 → 视为无效，不再空转
-      if (S.lastBtnText === targetTx && (S.rounds || 0) > 0) {
-        S.videoDone = true;
-        say('领取入口无变化，转任务');
-        setPhase('tasks', 'no change');
-        return;
-      }
-      S.rounds = (S.rounds || 0) + 1;
-      S.lastBtnText = targetTx;
-      say('第 ' + S.rounds + ' 轮领取：' + targetTx);
-      click(target);
-      tapNative(target);
-      S.actions++;
-      S.videoAt = now();
-      setPhase('video');
+      S.videoDone = true;
+      say('入口点了没反应，转任务');
+      setPhase('tasks', 'no change');
       return;
     }
 

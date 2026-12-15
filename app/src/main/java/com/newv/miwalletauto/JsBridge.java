@@ -87,6 +87,7 @@ public class JsBridge {
     @JavascriptInterface
     public void tap(float x, float y) {
         SilentRunner.tapAt(x, y);
+        SilentRunner.requestSystemTap(x, y);
     }
 
     /** 本次开奖领到多少（小时） */

@@ -68,8 +68,20 @@ public class RunLauncher {
                             + "if [ -n \"$P\" ]; then\n"
                             + "  echo -1000 > /proc/$P/oom_score_adj 2>/dev/null\n"
                             + "fi\n"
-                            // 关键：把活动页用 root 直接打开。熄屏时不会点亮屏幕，
-                            // 但 WebView 带的是钱包自己的登录态，任务接口才不是 401。
+                            // 熄屏时锁屏会把活动页挡在后台，页面根本跑不起来：
+                            // 先记下原来是不是熄屏，是就点亮+上滑解锁（没有密码时直接进桌面），跑完再熄回去
+                            + "DARK=$(dumpsys power | grep -m1 mWakefulness)\n"
+                            + "case \"$DARK\" in *Awake*) echo awake > /data/data/com.newv.miwalletauto/files/was_dark 2>/dev/null;; *) echo dark > /data/data/com.newv.miwalletauto/files/was_dark 2>/dev/null;; esac\n"
+                            + "chmod 644 /data/data/com.newv.miwalletauto/files/was_dark 2>/dev/null\n"
+                            + "if dumpsys window | grep -m1 isKeyguardShowing | grep -q true; then\n"
+                            + "  input keyevent 224 2>/dev/null\n"
+                            + "  sleep 1\n"
+                            + "  input swipe 540 2000 540 600 2>/dev/null\n"
+                            + "  sleep 1\n"
+                            + "  input keyevent 3 2>/dev/null\n"
+                            + "  sleep 1\n"
+                            + "fi\n"
+                            // 关键：把活动页用 root 直接打开。屏幕已解锁，WebView 带的是钱包自己的登录态
                             + "am start -n com.mipay.wallet/com.xiaomi.jr.scaffold.LinkableActivity"
                             + " -e url 'https://m.jr.airstarfinance.net/mp/activity/videoActivity"
                             + "?from=mipay_indexcard_TVcard&_noDarkMode=true&_transparentNaviBar=true&mwaSilent=1'"

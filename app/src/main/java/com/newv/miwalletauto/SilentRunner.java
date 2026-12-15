@@ -359,6 +359,30 @@ public class SilentRunner {
         });
     }
 
+    /** 把要点的位置换算成屏幕坐标，交给 App 侧用 root 的 input tap 真点一下。
+     *  活动页的领会员按钮只认系统输入管线派发的真触摸，dispatchTouchEvent 造的假事件会被忽略。 */
+    public static void requestSystemTap(final float xCss, final float yCss) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            final WebView w = sWv != null ? sWv : HookEntry.lastRealWebView();
+            if (w == null) { HookEntry.log("sys tap: no webview"); return; }
+            try {
+                int[] loc = new int[2];
+                w.getLocationOnScreen(loc);
+                float d = w.getResources().getDisplayMetrics().density;
+                int sx = Math.round(loc[0] + xCss * d);
+                int sy = Math.round(loc[1] + yCss * d);
+                java.io.File f = new java.io.File(HookEntry.appContext().getFilesDir(), "mwa_tap.txt");
+                java.io.FileOutputStream o = new java.io.FileOutputStream(f, false);
+                o.write((System.currentTimeMillis() + " " + sx + " " + sy).getBytes("UTF-8"));
+                o.getFD().sync();
+                o.close();
+                HookEntry.log("sys tap request " + sx + "," + sy);
+            } catch (Throwable t) {
+                HookEntry.log("sys tap write fail: " + t);
+            }
+        });
+    }
+
     /** 一次任务结束：关掉页面，释放资源。 */
     public static void onRunFinished() {
         sRunning = false;

@@ -142,7 +142,15 @@ public class RunService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         boolean force = intent != null && intent.getBooleanExtra("force", false);
         HookLog.log(this, "保活服务启动 force=" + force);
+        // 今天已经领到过就别再跑一遍，免得页面判成“没广告”误导人
+        if (!force && Prefs.doneToday(this)) {
+            HookLog.log(this, "今天已经领到过了，这一轮不重复跑");
+            Prefs.markRun(this, 1, "今天的会员时长已经领好了，明天这个点再来");
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         mStartAt = System.currentTimeMillis();
+        TapRelay.start(this);
         RunLauncher.launch(this, force);
         if (!mPolling) {
             mPolling = true;
@@ -155,6 +163,7 @@ public class RunService extends Service {
     @Override
     public void onDestroy() {
         mPolling = false;
+        TapRelay.stop();
         try {
             mPoll.removeCallbacksAndMessages(null);
         } catch (Throwable ignored) {
@@ -166,6 +175,32 @@ public class RunService extends Service {
         try {
             if (mWake != null && mWake.isHeld()) mWake.release();
         } catch (Throwable ignored) {
+        }
+        // 半夜跑完把屏幕熄回去（启动前记过原本是不是熄屏）
+        try {
+            java.io.File f = new java.io.File(getFilesDir(), "was_dark");
+            if (f.exists()) {
+                StringBuilder sb = new StringBuilder();
+                java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(
+                        new java.io.FileInputStream(f), "UTF-8"));
+                String l;
+                while ((l = br.readLine()) != null) sb.append(l);
+                br.close();
+                if (sb.toString().contains("dark")) {
+                    java.io.File sh = new java.io.File(getCacheDir(), "mwa_sleep.sh");
+                    java.io.FileOutputStream fo = new java.io.FileOutputStream(sh);
+                    fo.write("#!/system/bin/sh\n/system/bin/input keyevent 26\n".getBytes("UTF-8"));
+                    fo.close();
+                    sh.setReadable(true, false);
+                    Process p = Runtime.getRuntime().exec(
+                            new String[]{"/system/bin/su", "-M", "-c", "sh " + sh.getAbsolutePath()});
+                    p.waitFor();
+                    HookLog.log(this, "跑完把屏幕熄回去");
+                }
+                f.delete();
+            }
+        } catch (Throwable t) {
+            HookLog.log(this, "熄屏恢复失败：" + t);
         }
         super.onDestroy();
     }
