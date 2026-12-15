@@ -24,7 +24,7 @@ public class RunService extends Service {
 
     private static final String CH_ID = "mwa_run";
     private static final int NOTI_ID = 2101;
-    private static final long MAX_ALIVE = 180_000L;
+    private static final long MAX_ALIVE = 720_000L;
 
     static Context sCtx = null;
 

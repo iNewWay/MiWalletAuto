@@ -302,11 +302,11 @@
     if (!saved) {
       S.phase = 'wait'; S.t0 = now(); S.tick = 0; S.tries = 0;
       S.videoDone = false; S.taskClicked = {}; S.actions = 0; S.done = false;
-      S.deadline = now() + 6 * 60 * 1000; S.lastLog = '';
+      S.deadline = now() + 10 * 60 * 1000; S.lastLog = '';
       L('agent start');
     } else {
       S.tick = 0; S.done = false;
-      S.deadline = now() + 6 * 60 * 1000;
+      S.deadline = now() + 10 * 60 * 1000;
       L('agent resume @ ' + S.phase + ' (rounds=' + (S.rounds || 0) + ')');
     }
   }
@@ -363,7 +363,7 @@
     var cands = [
       { tag: 'open', re: /^(开|開)$/, ex: null, label: '点开奖弹窗' },
       { tag: 'claim', re: /^(领取|可领取|点击领取|立即领取|领取奖励)$/,
-        ex: '.ad-btn-wrap,.center-btn,.task-list-entry', label: '领取奖励' }
+        ex: '.ad-btn-wrap,.center-btn,.task-list-entry,.popup-main,.mask-main,.popup-wrap', label: '领取奖励' }
     ];
     for (var c = 0; c < cands.length; c++) {
       var cd = cands[c];
@@ -408,13 +408,25 @@
   }
 
   // 大红包「领取奖励」弹窗：開字是图片，DOM 里没有文字，只能按区域点
+  // 这个弹窗出现＝浏览任务已经做完了，只差把「開」点一下，别再跳任何网页。
+  function redPacketOn() {
+    var pop = q('.popup-main');
+    if (pop && visible(pop)) return pop;
+    var mask = q('.mask-main');
+    if (mask && visible(mask)) return q('.popup-main') || q('.popup-wrap');
+    var wrap = q('.popup-wrap');
+    if (wrap && visible(wrap)) return wrap;
+    return null;
+  }
+
   function openRedPacket() {
-    var pop = q('.popup-main') || q('.popup-wrap');
-    if (!pop) { if (S.rpWhy !== 'nopop') { S.rpWhy = 'nopop'; L('rp: no popup node'); } return false; }
-    if (!visible(pop)) { if (S.rpWhy !== 'hidden') { S.rpWhy = 'hidden'; L('rp: popup exists but hidden cls=' + (pop.className || '')); } return false; }
+    var pop = redPacketOn();
+    if (!pop) {
+      if (S.rpWhy !== 'off') { S.rpWhy = 'off'; L('rp: 没有开奖弹窗'); }
+      return false;
+    }
     var pt = txt(pop);
     if (!pt) { try { pt = String(pop.textContent || '').replace(/[\s\u00a0]+/g, ' ').trim(); } catch (e) {} }
-    // 这个弹窗就是开奖窗口（标题「领取奖励」，中间是「開」图）。只要它在，就必须点开。
     if (!/领取|获得|恭喜|会员时长|小时|天/.test(pt)) {
       if (S.rpWhy !== 'other') { S.rpWhy = 'other'; L('rp: other popup "' + pt.slice(0, 40) + '"'); }
       return false;
@@ -426,7 +438,7 @@
       var bt = q('.back-time');
       if (bt) {
         var v = txt(bt);
-        if (v && !/^0\s*小时$/.test(v)) {
+        if (v && !/^\s*0\s*小时\s*$/.test(v)) {
           S.claim = v;
           var hh = toHours(v);
           if (hh > 0 && hh !== S.claimH) { S.claimH = hh; L('claim read ' + v); }
@@ -435,7 +447,7 @@
       }
       return true;
     }
-    if ((S.rpCount || 0) >= 4) return false;
+    if ((S.rpCount || 0) >= 6) return false;
     var b = findTextButton(/^(開|开)$/, null);
     if (b) {
       S.rpAt = t; S.rpCount = (S.rpCount || 0) + 1;
@@ -443,8 +455,8 @@
       return true;
     }
     var r = pop.getBoundingClientRect();
-    // 「開」是图片，DOM 里没有节点；按钮稳定落在红包卡中下部，只在这附近小范围校正
-    var pts = [[0.5, 0.45], [0.5, 0.49], [0.5, 0.41], [0.5, 0.53]];
+    // 「開」是图片，DOM 里没有节点；按钮落在红包中下部，先按最可能的位置点，不行再上下校正
+    var pts = [[0.5, 0.45], [0.5, 0.55], [0.5, 0.38], [0.5, 0.62], [0.5, 0.48], [0.5, 0.70]];
     var n = S.rpCount || 0;
     var px = r.left + r.width * pts[n % pts.length][0];
     var py = r.top + r.height * pts[n % pts.length][1];
@@ -537,6 +549,13 @@
   }
 
   // 开奖 / 领奖优先级最高，任何阶段先处理
+  // 开奖弹窗一出现就只做一件事：把「開」点开。奖励是浏览任务做完才发的，
+  // 弹窗就是最后一步，绝不能再跳网页、也不能点弹窗以外的任何东西。
+  if (redPacketOn()) {
+    if (openRedPacket()) return;
+    if ((S.rpCount || 0) < 6) return;
+    if (!S.rpDone) { S.rpDone = 1; L('rp: 点了 6 次都没动静，先按已点处理'); }
+  }
   if (openRedPacket()) return;
   if (manualClaim()) return;
   if (S.phase !== 'browse' && reap()) return;
@@ -656,7 +675,7 @@
       }
       // 点了 9 秒页面没任何变化：走官方兜底浏览页（浏览 10 秒领 1~6 小时），回来再点领取
       S.tapAt = 0; S.tapTx = '';
-      if ((S.fbTries || 0) < 2) {
+      if ((S.fbTries || 0) < 5) {
         S.fbTries = (S.fbTries || 0) + 1;
         S.fbAt = tNow2;
         try { localStorage.setItem('__MWA_FB', String(S.fbAt)); } catch (e) {}
