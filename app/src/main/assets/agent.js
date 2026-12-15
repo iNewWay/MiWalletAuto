@@ -186,10 +186,10 @@
 
   // ---------------- 工具 ----------------
   // 真实触摸点击：激励视频这类按钮只认真手势（isTrusted），合成 click 会被忽略
-  function tapNative(el) {
+  function tapNative(el, dx, dy) {
     try {
       var r = el.getBoundingClientRect();
-      var x = r.left + r.width / 2, y = r.top + r.height / 2;
+      var x = r.left + r.width / 2 + (dx || 0), y = r.top + r.height / 2 + (dy || 0);
       if (window.mwAuto && window.mwAuto.tap) { window.mwAuto.tap(x, y); L('native tap request ' + Math.round(x) + ',' + Math.round(y)); }
     } catch (e) {}
   }
@@ -248,6 +248,43 @@
     return exact || loose;
   }
 
+  // 活动页主按钮在 DOM 里有多份模板副本（有的在视口外 y=-462 / 有的隐藏），
+  // querySelector 拿到的经常不是屏幕上那个，点到屏幕外自然毫无反应。
+  // 这里只挑被浏览器认为可见、且完整落在当前视口里的那一份。
+  function pickBtn() {
+    var list = qa('.ad-btn-wrap,.center-btn');
+    var vh = window.innerHeight || 800;
+    var best = null, bestScore = -1;
+    for (var i = 0; i < list.length; i++) {
+      var el = list[i];
+      if (!visible(el)) continue;
+      var r = el.getBoundingClientRect();
+      if (r.width < 60 || r.height < 20) continue;
+      if (r.top < -4 || r.bottom > vh + 4) continue;      // 必须整个在视口里
+      var t = txt(el);
+      if (!t || t.length > 30) continue;
+      var sc = 1;
+      if (/领会员|点击领|继续领|看\d+秒|领时长/.test(t)) sc += 10;
+      if (/今日会员已领取|开提醒/.test(t)) sc += 3;
+      if (r.top > vh * 0.25) sc += 2;
+      // .ad-btn-wrap 才是按钮本身；.center-btn 是外层容器，innerText 会把弹窗文字一起吞进来
+      if ((el.className || '').indexOf('center-btn') >= 0) sc -= 4;
+      if (t.length > 14) sc -= 4;
+      if (sc > bestScore) { bestScore = sc; best = { el: el, t: t, r: r }; }
+    }
+    if (!best) {
+      for (var j = 0; j < list.length; j++) {
+        var e2 = list[j];
+        if (!visible(e2)) continue;
+        var r2 = e2.getBoundingClientRect();
+        if (r2.width < 60) continue;
+        var t2 = txt(e2);
+        if (t2 && t2.length <= 30) { best = { el: e2, t: t2, r: r2 }; break; }
+      }
+    }
+    return best;
+  }
+
   function hrefKey() {
     try { return location.pathname + location.search; } catch (e) { return ''; }
   }
@@ -284,6 +321,7 @@
         backTries: S.backTries, taskList: S.taskList, reapTry: S.reapTry,
         reapSkip: S.reapSkip, lastLog: S.lastLog,
         fbAt: S.fbAt, fbTries: S.fbTries, tapAt: S.tapAt, claim: S.claim, claimH: S.claimH,
+        tapTx: S.tapTx, tapN: S.tapN, manualTries: S.manualTries,
         offPage: S.offPage, riskReported: S.riskReported,
         balFirst: S.balFirst, balLast: S.balLast
       }));
@@ -305,6 +343,17 @@
     if (S.claimH > 0) CLAIMNUM(S.claimH);
     try { sessionStorage.removeItem('__MWA_S'); } catch (e) {}
     DONE(r, d);
+  }
+
+  // 收尾：把这次实际领到的时长报上去（优先用开奖弹窗读到的数字，其次用余额差）
+  function wrapUp(why) {
+    S.videoDone = true;
+    var grew = 0;
+    if (S.claimH > 0) grew = Math.round(S.claimH * 10) / 10;
+    else if (S.balFirst != null && S.balLast != null && S.balLast > S.balFirst)
+      grew = Math.round((S.balLast - S.balFirst) * 24 * 10) / 10;
+    if (grew > 0) finish('ok', '今天领到 ' + grew + ' 小时会员时长，明天这个点再来');
+    else finish('fail', '这一轮没领到（' + why + '），明天再试');
   }
 
   // ---------------- 开奖 / 收割奖励 ----------------
@@ -361,24 +410,32 @@
   // 大红包「领取奖励」弹窗：開字是图片，DOM 里没有文字，只能按区域点
   function openRedPacket() {
     var pop = q('.popup-main') || q('.popup-wrap');
-    if (!pop || !visible(pop)) return false;
-    if (!/领取/.test(txt(pop))) return false;
+    if (!pop) { if (S.rpWhy !== 'nopop') { S.rpWhy = 'nopop'; L('rp: no popup node'); } return false; }
+    if (!visible(pop)) { if (S.rpWhy !== 'hidden') { S.rpWhy = 'hidden'; L('rp: popup exists but hidden cls=' + (pop.className || '')); } return false; }
+    var pt = txt(pop);
+    if (!pt) { try { pt = String(pop.textContent || '').replace(/[\s\u00a0]+/g, ' ').trim(); } catch (e) {} }
+    // 这个弹窗就是开奖窗口（标题「领取奖励」，中间是「開」图）。只要它在，就必须点开。
+    if (!/领取|获得|恭喜|会员时长|小时|天/.test(pt)) {
+      if (S.rpWhy !== 'other') { S.rpWhy = 'other'; L('rp: other popup "' + pt.slice(0, 40) + '"'); }
+      return false;
+    }
+    S.rpWhy = '';
     if (!S.dumpRP) { S.dumpRP = 1; DUMP('REDPACKET'); }
     var t = now();
-    if (S.rpAt && t - S.rpAt < 3500) {           // 开奖动画播完再读数字
+    if (S.rpAt && t - S.rpAt < 5000) {           // 开奖动画播完再读数字
       var bt = q('.back-time');
       if (bt) {
         var v = txt(bt);
         if (v && !/^0\s*小时$/.test(v)) {
           S.claim = v;
           var hh = toHours(v);
-          if (hh > 0) S.claimH = hh;
+          if (hh > 0 && hh !== S.claimH) { S.claimH = hh; L('claim read ' + v); }
           saveS();
         }
       }
       return true;
     }
-    if ((S.rpCount || 0) > 10) return false;
+    if ((S.rpCount || 0) >= 4) return false;
     var b = findTextButton(/^(開|开)$/, null);
     if (b) {
       S.rpAt = t; S.rpCount = (S.rpCount || 0) + 1;
@@ -386,7 +443,8 @@
       return true;
     }
     var r = pop.getBoundingClientRect();
-    var pts = [[0.5, 0.45], [0.5, 0.36], [0.5, 0.55], [0.5, 0.28]];
+    // 「開」是图片，DOM 里没有节点；按钮稳定落在红包卡中下部，只在这附近小范围校正
+    var pts = [[0.5, 0.45], [0.5, 0.49], [0.5, 0.41], [0.5, 0.53]];
     var n = S.rpCount || 0;
     var px = r.left + r.width * pts[n % pts.length][0];
     var py = r.top + r.height * pts[n % pts.length][1];
@@ -513,14 +571,15 @@
 
   // ---- 阶段 1：判断今日是否已领 + 多轮「再看X秒继续领会员」 ----
   if (S.phase === 'check') {
-    var adBtn = q('.ad-btn-wrap') || q('.center-btn');
-    var t1 = adBtn ? txt(adBtn) : '';
+    var pb = pickBtn();
+    var adBtn = pb ? pb.el : null;
+    var t1 = pb ? pb.t : '';
     var dis = adBtn && (adBtn.className || '').indexOf('disabled') >= 0;
-    L('check ad-btn="' + t1 + '" disabled=' + dis + ' round=' + (S.rounds || 0));
+    L('check ad-btn="' + t1 + '" disabled=' + dis + ' y=' + (pb ? Math.round(pb.r.top) : -1) + ' round=' + (S.rounds || 0));
     if (!S.dumpCheck) { S.dumpCheck = 1; DUMP('CHECK r' + (S.rounds || 0)); }
 
-    // 终态：今日已领满（按钮变「开提醒」，或页面写明不漏领 / 今日会员已领取）
-    if (/开提醒|会员不漏领|今日会员已领取/.test(t1) || /开提醒|今日会员已领取/.test(text)) {
+    // 终态：今日已领满（按钮变「开提醒」，或按钮不存在时页面写明不漏领 / 今日会员已领取）
+    if (/开提醒|会员不漏领|今日会员已领取/.test(t1) || (!t1 && /开提醒|今日会员已领取/.test(text))) {
       S.videoDone = true;
       say('今天的会员时长已经领好了');
       var grew0 = (S.balFirst != null && S.balLast != null && S.balLast > S.balFirst)
@@ -530,20 +589,13 @@
         : '今天的会员时长已经领好了（页面显示今日已领取），明天这个点再来');
       return;
     }
-    if (/今日会员已领取|明天再来|做任务 ?领时长/.test(text) && !/再看|继续领会员/.test(t1)) {
-      S.videoDone = true;
-      say('今日会员时长已领满');
-      setPhase('tasks', 'video done');
-      return;
-    }
-
     var target = null, targetTx = '';
     if (adBtn && !dis && /领|看|秒|视频/.test(t1) && !/开提醒|下载|邀请/.test(t1)) {
       target = adBtn; targetTx = t1;
     }
     if (!target) {
       // 视频页/弹层里的「再看10秒继续领会员」「点击领会员」
-      var again = findTextButton(/^(再看\d+秒.*|继续领会员|看\d+秒.*领.*|点击领会员|立即领会员|去领会员)$/,
+      var again = findTextButton(/^(再看\d+秒.*|继续领.*|看\d+秒.*领.*|点击领会员|立即领会员|去领会员|领时长)$/,
         '.task-list-entry');
       if (again) { target = again.el; targetTx = again.t; }
     }
@@ -557,10 +609,9 @@
     if (target) {
       var tNow2 = now();
       // 领够几轮就收，别一直空转
-      if ((S.rounds || 0) >= 6) {
-        S.videoDone = true;
+      if ((S.rounds || 0) >= 8) {
         say('领了几轮，收尾');
-        setPhase('tasks', 'round limit');
+        wrapUp('已经连领好几轮了');
         return;
       }
       // 文案变了，说明上一下点有效，重新排队
@@ -568,6 +619,7 @@
       if (!S.tapAt) {
         S.tapAt = tNow2;
         S.tapTx = targetTx;
+        S.tapN = 1;
         S.rounds = (S.rounds || 0) + 1;
         S.manualTries = 0;
         L('tap "' + targetTx + '" r' + S.rounds);
@@ -585,8 +637,21 @@
           return;
         }
       } catch (e) {}
-      if (tNow2 - S.tapAt < 13000) {
+      if (tNow2 - S.tapAt < 12000) {
         if (S.tick % 5 === 0) L('wait after tap ' + Math.round((tNow2 - S.tapAt) / 1000) + 's');
+        return;
+      }
+      // 点了没反应：可能落点偏了，换个位置再点，最多补两次
+      if ((S.tapN || 1) < 3) {
+        S.tapN = (S.tapN || 1) + 1;
+        S.tapAt = tNow2;
+        var dx = S.tapN === 2 ? 0 : 22, dy = S.tapN === 2 ? 26 : -26;
+        L('retap #' + S.tapN + ' offset ' + dx + ',' + dy);
+        say('再点一次');
+        click(target);
+        tapNative(target, dx, dy);
+        S.actions++;
+        saveS();
         return;
       }
       // 点了 9 秒页面没任何变化：走官方兜底浏览页（浏览 10 秒领 1~6 小时），回来再点领取
@@ -604,15 +669,15 @@
         return;
       }
       S.videoDone = true;
-      say('入口点了没反应，转任务');
-      setPhase('tasks', 'no change');
+      say('入口点了没反应，收尾');
+      wrapUp('按钮点了页面没反应');
       return;
     }
 
     if (S.tries++ < 6) return;
     S.videoDone = true;
     say('今天已经没有可领的入口了');
-    setPhase('tasks', 'no entry');
+    wrapUp('页面没有可点的领会员入口');
     return;
   }
 
@@ -627,7 +692,7 @@
     if (/做任务 ?领时长|今日会员已领取/.test(bodyText())) {
       S.videoDone = true;
       say('今日时长已到账');
-      setPhase('tasks', 'claimed');
+      wrapUp('页面显示时长已到账');
       return;
     }
     // 回 check 继续判定下一轮（「再看10秒继续领会员」就在这里被接上）
@@ -635,168 +700,9 @@
     return;
   }
 
-  // ---- 阶段 3：展开任务面板 ----
-  if (S.phase === 'tasks') {
-    if (S.tries++ === 0) {
-      var opened = false;
-      // 优先用文案「去领取」，且必须处在「做任务 / 加速领」的卡片里，
-      // 避免误点「我的会员时长」这类跳到记录页的入口。
-      var go = findTextButton(/^去领取$/, null);
-      if (go) {
-        var okCtx = false, pNode = go.el.parentNode;
-        for (var gi = 0; gi < 4 && pNode; gi++) {
-          if (/做任务|加速领/.test(txt(pNode))) { okCtx = true; break; }
-          pNode = pNode.parentNode;
-        }
-        L('entry 去领取 ctx=' + okCtx + ' top=' + Math.round(go.el.getBoundingClientRect().top));
-        if (okCtx) {
-          try { go.el.scrollIntoView({ block: 'center' }); } catch (e) {}
-          click(go.el); S.actions++; opened = true; L('open task panel (去领取)');
-        }
-      }
-      if (!opened) {
-        var lte = q('.task-list-entry');
-        if (lte && /做任务|加速领/.test(txt(lte))) {
-          click(lte); S.actions++; opened = true; L('open task panel (.task-list-entry)');
-        }
-      }
-      if (!opened) L('no task entry found');
-    }
-    if (S.tries < 4) return;
-    setPhase('scan');
-    return;
-  }
-
-  // ---- 阶段 4：扫描并执行安全任务 ----
-  if (S.phase === 'scan') {
-    var items = qa('.item-cont');
-    if (!items.length) items = qa('.task-item,.task-cont,.item-wrap');
-    // 只留真正带「去下载/去完成」按钮的任务卡片，排除换肤区这类同名容器
-    items = items.filter(function (x) {
-      try {
-        if (x.querySelector('.item-btn')) return true;
-      } catch (e) {}
-      return /去下载|去完成|去浏览|去查看|逛一逛/.test(txt(x));
-    });
-
-    // 任务面板可能需要几秒渲染，先等
-    if (!items.length) {
-      if (S.tries === 0) {
-        L('scan wait: panel not ready, snippet=' + text.slice(0, 140));
-        saveS();
-      }
-      if (S.tries === 2 && !S.dumpScan) { S.dumpScan = 1; DUMP('SCAN'); }
-      if (S.tries++ < 7) return;
-    }
-
-    var picked = null, pickedTx = '', isBrowse = false;
-
-    for (var j = 0; j < items.length; j++) {
-      var it = items[j], t = txt(it);
-      if (!t || S.taskClicked[t]) continue;
-      var btn = it.querySelector('.item-btn');
-      if (!btn) continue;
-      if (BLOCK.test(t) || BLOCK.test(txt(btn))) {
-        S.taskClicked[t] = 1;
-        L('skip blocked: ' + t.slice(0, 40));
-        continue;
-      }
-      picked = it; pickedTx = t; break;
-    }
-
-    if (!picked) {
-      // 页面上散落的浏览类按钮（去浏览 / 去查看 / 逛一逛）
-      var b = findTextButton(/^(去浏览|去查看|逛一逛|去逛逛|立即浏览)$/,
-        '.ad-btn-wrap,.center-btn,.task-list-entry');
-      if (b) {
-        var ctx = '';
-        try { var p = b.el.parentNode; for (var k2 = 0; k2 < 3 && p; k2++) { ctx += ' ' + txt(p); p = p.parentNode; } } catch (e) {}
-        var bkey = 'browse|' + b.t + '|' + ctx.slice(0, 40);
-        if (S.taskClicked[bkey] || BLOCK.test(ctx)) {
-          L('skip browse: ' + b.t);
-        } else {
-          picked = b.el; pickedTx = b.t; isBrowse = true;
-          S.taskKey = bkey;
-        }
-      }
-    }
-
-    if (!picked) {
-      // 任务全是下载/邀请：试着点「换一个」，可能刷出浏览、看视频类的
-      if ((S.swapTries || 0) < 3 && items.length && !(S.swapAt && now() - S.swapAt < 4000)) {
-        var sw = findTextButton(/^换一个$/, null);
-        if (sw) {
-          S.swapTries = (S.swapTries || 0) + 1;
-          S.swapAt = now();
-          click(sw.el); L('task swap #' + S.swapTries); say('换一个任务看看');
-          S.tries = 0; saveS(); return;
-        }
-      }
-      L('scan end: items=' + items.length + ' snippet=' + text.slice(0, 160));
-      say('剩下的任务都不适合自动做');
-      var gotHours = S.claim || 0;
-      if (!gotHours && S.balFirst != null && S.balLast != null && S.balLast > S.balFirst) {
-        gotHours = Math.round((S.balLast - S.balFirst) * 24 * 10) / 10;
-      }
-      if (gotHours > 0) {
-        finish('ok', '今天领到 ' + gotHours + ' 会员时长，剩下的任务都是下载或邀请好友，已跳过');
-      } else {
-        finish('fail', '今天活动页没放出广告（页面自己提示广告没匹配到），这一轮没领到，明天再试');
-      }
-      return;
-    }
-
-    if (isBrowse) {
-      S.taskClicked[S.taskKey] = 1;
-      S.browseFrom = hrefKey();
-      S.browseAt = now();
-      S.backTries = 0;
-      say('浏览任务：' + pickedTx);
-      click(picked); S.actions++;
-      setPhase('browse');
-      saveS();
-      return;
-    }
-
-    say('执行任务：' + pickedTx.slice(0, 30));
-    S.taskClicked[pickedTx] = 1;
-    click(picked.querySelector('.item-btn'));
-    S.actions++;
-    S.taskAt = now();
-    setPhase('taskwait');
-    return;
-  }
-
-  // ---- 阶段 5：浏览任务停留 15 秒后回活动页 ----
-  if (S.phase === 'browse') {
-    var el2 = now() - (S.browseAt || now());
-    if (el2 < 15000) { scrollSim(); return; }
-
-    if (hrefKey() !== (S.browseFrom || '')) {
-      S.backTries = (S.backTries || 0) + 1;
-      if (S.backTries <= 3) {
-        L('browse back #' + S.backTries);
-        try { history.back(); } catch (e) {}
-        saveS();
-        return;
-      }
-      try {
-        if (S.browseFrom) location.replace(S.browseFrom + (S.browseFrom.indexOf('?') >= 0 ? '&' : '?') + 'mwaSilent=1');
-      } catch (e) {}
-      S.backTries = 0;
-      return;
-    }
-    S.backTries = 0;
-    L('browse done, back to scan');
-    setPhase('scan');
-    return;
-  }
-
-  // ---- 阶段 6：等任务完成 ----
-  if (S.phase === 'taskwait') {
-    if (now() - (S.taskAt || now()) < 45000) { closeNoise(); return; }
-    L('task wait over, back to scan');
-    setPhase('scan');
+  // ---- 任务面板不再参与（「做任务领会员」里的任务都做不了，一律不碰）----
+  if (S.phase === 'tasks' || S.phase === 'scan' || S.phase === 'browse' || S.phase === 'taskwait') {
+    wrapUp('任务面板里的任务做不了，不做');
     return;
   }
 })();

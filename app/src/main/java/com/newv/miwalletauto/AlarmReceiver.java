@@ -11,10 +11,7 @@ public class AlarmReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         Scheduler.schedule(context); // 先把明天的闹钟挂上
         if (!Prefs.autoEnabled(context)) return;
-        if (Prefs.doneToday(context)) {
-            HookLog.log(context, "今天已经完成过，跳过自动运行");
-            return;
-        }
+        // 不再因为“今天已经领过”就跳过：页面一天可能给两轮，领没领到由页面自己判断
         Prefs.setManualPending(context, false);
         HookLog.log(context, "闹钟到点，起保活服务");
         try {

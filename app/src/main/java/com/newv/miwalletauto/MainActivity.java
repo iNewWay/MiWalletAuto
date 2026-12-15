@@ -511,6 +511,13 @@ public class MainActivity extends Activity {
             Prefs.setAutoTime(this, hh, mm);
             WalletSwitch.write(this, Prefs.autoRun(this));
             if (Prefs.autoRun(this)) Scheduler.schedule(this);
+            // root 常驻脚本里也写死了时间，改时间要同步刷一遍，不然两边对不上
+            new Thread(() -> {
+                try {
+                    if (RootScheduler.installed()) RootScheduler.install(MainActivity.this);
+                } catch (Throwable ignored) {
+                }
+            }).start();
             Toast.makeText(this, String.format(Locale.CHINA, "已改成每天 %02d:%02d 自动领", hh, mm),
                     Toast.LENGTH_SHORT).show();
             refresh();

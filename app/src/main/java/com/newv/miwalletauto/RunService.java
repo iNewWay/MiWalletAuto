@@ -142,10 +142,11 @@ public class RunService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         boolean force = intent != null && intent.getBooleanExtra("force", false);
         HookLog.log(this, "保活服务启动 force=" + force);
-        // 今天已经领到过就别再跑一遍，免得页面判成“没广告”误导人
-        if (!force && Prefs.doneToday(this)) {
-            HookLog.log(this, "今天已经领到过了，这一轮不重复跑");
-            Prefs.markRun(this, 1, "今天的会员时长已经领好了，明天这个点再来");
+        // 同一次触发别重复叠加；但也别因为白天领过一次就把后面的机会全放掉
+        // （页面一天可能给两轮，早上领完下午还有入口），交给页面自己判断有没有得领。
+        if (!force && Prefs.lastRunAt(this) > 0
+                && System.currentTimeMillis() - Prefs.lastRunAt(this) < 10 * 60 * 1000L) {
+            HookLog.log(this, "十分钟内已经跑过一轮，这次不重复触发");
             stopSelf();
             return START_NOT_STICKY;
         }
