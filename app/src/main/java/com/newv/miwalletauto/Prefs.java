@@ -34,7 +34,13 @@ public class Prefs {
         try (FileOutputStream o = new FileOutputStream(file(c))) {
             p.store(o, null);
             o.getFD().sync();
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            // 以前这里静默失败，表现就是「开关点了没反应、Toast 弹了但状态没保存」。
+            // 最常见的原因是文件被 root 写过，属主变成 root，App 再也写不进去。
+            try {
+                HookLog.log(c, "保存设置失败：" + t.getClass().getSimpleName());
+            } catch (Throwable ignored) {
+            }
         }
     }
 

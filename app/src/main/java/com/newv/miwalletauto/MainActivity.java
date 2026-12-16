@@ -45,7 +45,7 @@ public class MainActivity extends Activity {
     private TextView heroDetail;
     private LinearLayout heroCard;
     private TextView runBtn;
-    private Switch swMain;
+    private TextView swBtn;
     private TextView tvNext;
     private TextView tvTime;
     private TextView tvWarn;
@@ -188,6 +188,34 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** 总开关点一下：开/关自动领。关掉时连定时闹钟一起停。 */
+    private void toggleAuto() {
+        boolean on = !Prefs.autoRun(this);
+        Prefs.setAutoRun(this, on);
+        Prefs.setAutoEnabled(this, on);
+        WalletSwitch.write(this, on);
+        if (on) {
+            Scheduler.schedule(this);
+            Toast.makeText(this, "已打开：进玩家视界自动领，每天也会定时领", Toast.LENGTH_SHORT).show();
+        } else {
+            Scheduler.cancel(this);
+            Toast.makeText(this, "已关闭：进玩家视界也不会再自动动手", Toast.LENGTH_SHORT).show();
+        }
+        refresh();
+    }
+
+    /** 按当前开关状态刷新按钮外观。 */
+    private void styleSwBtn() {
+        if (swBtn == null) return;
+        boolean on = Prefs.autoRun(this);
+        swBtn.setText(on ? "已开启" : "已关闭");
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setCornerRadius(dp(20));
+        g.setColor(on ? 0xFFFFE2D2 : 0xFFE8EAF0);
+        swBtn.setBackground(g);
+        swBtn.setTextColor(on ? ORANGE : Color.parseColor("#7C8290"));
+    }
+
     private void refresh() {
         applyPendingResult();
         boolean runOn = Prefs.autoRun(this);
@@ -202,9 +230,7 @@ public class MainActivity extends Activity {
         }
 
         // 总开关
-        if (swMain != null && swMain.isChecked() != runOn) {
-            swMain.setChecked(runOn);
-        }
+        styleSwBtn();
 
         if (!runOn) {
             badge.setText("已暂停");
@@ -628,29 +654,16 @@ public class MainActivity extends Activity {
         headTexts.addView(title);
         header.addView(headTexts);
 
-        swMain = new Switch(this);
-        swMain.setChecked(Prefs.autoRun(this));
-        try {
-            int[][] st = new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}};
-            swMain.setThumbTintList(new android.content.res.ColorStateList(st,
-                    new int[]{ORANGE, Color.parseColor("#C6C9D1")}));
-            swMain.setTrackTintList(new android.content.res.ColorStateList(st,
-                    new int[]{Color.parseColor("#FFC7A8"), Color.parseColor("#E4E6EB")}));
-        } catch (Throwable ignored) {}
-        swMain.setOnCheckedChangeListener((b, checked) -> {
-            Prefs.setAutoRun(MainActivity.this, checked);
-            Prefs.setAutoEnabled(MainActivity.this, true);
-            WalletSwitch.write(MainActivity.this, checked);
-            if (checked) {
-                Scheduler.schedule(this);
-                Toast.makeText(this, "已打开：进玩家视界自动领，每天也会定时领", Toast.LENGTH_SHORT).show();
-            } else {
-                Scheduler.cancel(this);
-                Toast.makeText(this, "已关闭：进玩家视界也不会再自动动手", Toast.LENGTH_SHORT).show();
-            }
-            refresh();
-        });
-        header.addView(swMain);
+        // 总开关：不用系统 Switch 了——在手机上它经常收不到点击（同一个界面上
+// 「现在领一次」能点、它就点不动）。改成一个自己画的圆角按钮，点一下切换，
+// 和「现在领一次」走同一套点击机制，稳定得多。
+        swBtn = new TextView(this);
+        swBtn.setTextSize(13);
+        swBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        swBtn.setGravity(Gravity.CENTER);
+        swBtn.setPadding(dp(16), dp(9), dp(16), dp(9));
+        swBtn.setOnClickListener(v -> toggleAuto());
+        header.addView(swBtn);
         root.addView(header);
 
         // ---- 状态卡 ----
