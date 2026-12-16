@@ -212,38 +212,36 @@ public class HookEntry implements IXposedHookLoadPackage {
                                 if (it != null) log("  data=" + it.getDataString() + " flags=" + it.getFlags());
                                 boolean warm = b != null && b.getBoolean("mwa_warm", false);
                                 if (!warm) return;
-                                log("LINKABLE warm mode: hidden, no screen-on");
+                                log("LINKABLE warm mode: 显示在锁屏之上跑");
                                 SilentRunner.sWarmAt = System.currentTimeMillis();
-                                // 系统定时任务拉起的（mwa_auto）：今天已经领过就直接关掉，不重复跑
-                                if (b.getBoolean("mwa_auto", false)) {
-                                    String day = a.getSharedPreferences("mwa_module", 0)
-                                            .getString("last_day", "");
-                                    String today = new java.text.SimpleDateFormat("yyyy-MM-dd",
-                                            java.util.Locale.CHINA).format(new java.util.Date());
-                                    if (today.equals(day)) {
-                                        log("warm auto skip: already done today");
-                                        final android.app.Activity fa = a;
-                                        new android.os.Handler(android.os.Looper.getMainLooper())
-                                                .post(fa::finish);
-                                        return;
+                                // 不再因为"今天已经领过"就关掉：一天会放好几轮，交给页面判断
+                                // 关键：手机半夜停在图案锁屏上，root 也解不开，后台窗口永远"不可见"。
+                                // 这里让活动页直接显示在锁屏之上（亮屏 + 盖在锁屏上），
+                                // 页面就是真的可见，能正常跑完；跑完 Activity 退出，锁屏照旧。
+                                final android.app.Activity fa = a;
+                                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                                    try {
+                                        fa.setShowWhenLocked(true);
+                                        fa.setTurnScreenOn(true);
+                                        android.view.Window w = fa.getWindow();
+                                        if (w != null) {
+                                            w.setDimAmount(0f);
+                                            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                                                    | android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                                                    | android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                                            android.view.WindowManager.LayoutParams lp = w.getAttributes();
+                                            lp.screenBrightness = 0.02f;   // 压到最暗，别半夜晃眼
+                                            w.setAttributes(lp);
+                                        }
+                                        log("LINKABLE 已挂到锁屏之上，亮度压到最暗");
+                                    } catch (Throwable t) {
+                                        log("LINKABLE 挂锁屏失败: " + t);
                                     }
-                                }
-                                a.setShowWhenLocked(false);
-                                a.setTurnScreenOn(false);
-                                try {
-                                    a.setFinishOnTouchOutside(false);
-                                    android.view.Window w = a.getWindow();
-                                    if (w != null) {
-                                        w.setDimAmount(0f);
-                                        w.addFlags(android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                                                | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
-                                    }
-                                } catch (Throwable ignored) {
-                                }
-                                // 兜底：万一 agent 没跑起来，90 秒后自己关掉
+                                });
+                                // 兜底：万一 agent 没跑起来，8 分钟后自己关掉
                                 final android.os.Handler h = new android.os.Handler(
                                         android.os.Looper.getMainLooper());
-                                h.postDelayed(a::finish, 90000L);
+                                h.postDelayed(a::finish, 480000L);
                             } catch (Throwable ignored) {
                             }
                         }

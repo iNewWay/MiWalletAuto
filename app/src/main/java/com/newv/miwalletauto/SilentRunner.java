@@ -81,12 +81,8 @@ public class SilentRunner {
             HookEntry.log("silent skip, auto-run switch is off (" + reason + ")");
             return;
         }
-        // 自动跑：今天已经跑过就跳过（多次广播也只跑一次）
-        if (!force && isDoneToday(ctx)) {
-            HookEntry.log("silent skip, already done today (" + reason + ")");
-            RunState.reportProgress("今天已经领过了");
-            return;
-        }
+        // 不再因为「今天已经领过」就收手：页面一天可能放出好几轮机会，
+        // 到底还有没有得领交给页面自己判断（按钮还会不会给入口）。
         // 同一轮触发里只跑一次（补发广播会持续一分钟）
         if (now - sLastStart < 150_000L) {
             HookEntry.log("silent skip, already run recently (" + reason + ")");

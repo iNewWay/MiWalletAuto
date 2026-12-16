@@ -90,6 +90,26 @@ public class JsBridge {
         SilentRunner.requestSystemTap(x, y);
     }
 
+    /**
+     * 页面被锁屏/别的界面挡住时，请求亮屏解锁并把活动页抢回前台。
+     *
+     * 这件事必须由我们自己的 App 进程去做：钱包进程里调 su 会失败，
+     * 所以这里只发一条广播，交给 RunService 用 root 执行。
+     */
+    @JavascriptInterface
+    public void regrab(boolean hard) {
+        try {
+            android.content.Context c = HookEntry.appContext();
+            android.content.Intent i = new android.content.Intent("com.newv.miwalletauto.ACTION_REGRAB");
+            i.setPackage("com.newv.miwalletauto");
+            i.putExtra("hard", hard);
+            c.sendBroadcast(i);
+            HookEntry.log("regrab requested hard=" + hard);
+        } catch (Throwable t) {
+            HookEntry.log("regrab fail: " + t);
+        }
+    }
+
     /** 本次开奖领到多少（小时） */
     @JavascriptInterface
     public void claim(double hours) {

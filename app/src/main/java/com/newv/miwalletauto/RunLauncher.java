@@ -76,16 +76,16 @@ public class RunLauncher {
                             + "if dumpsys window | grep -m1 isKeyguardShowing | grep -q true; then\n"
                             + "  input keyevent 224 2>/dev/null\n"
                             + "  sleep 1\n"
-                            + "  input swipe 540 2000 540 600 2>/dev/null\n"
+                            + "  input swipe 540 2200 540 700 300 2>/dev/null\n"
                             + "  sleep 1\n"
-                            + "  input keyevent 3 2>/dev/null\n"
+                            + "  input keyevent 82 2>/dev/null\n"
                             + "  sleep 1\n"
                             + "fi\n"
                             // 关键：把活动页用 root 直接打开。屏幕已解锁，WebView 带的是钱包自己的登录态
                             + "am start -n com.mipay.wallet/com.xiaomi.jr.scaffold.LinkableActivity"
                             + " -e url 'https://m.jr.airstarfinance.net/mp/activity/videoActivity"
                             + "?from=mipay_indexcard_TVcard&_noDarkMode=true&_transparentNaviBar=true&mwaSilent=1'"
-                            + " >/dev/null 2>&1\n"
+                            + " -f 0x20200000 >/dev/null 2>&1\n"
                             + "echo \"pid=$P\"\n";
             java.io.FileOutputStream fo = new java.io.FileOutputStream(sh);
             fo.write(script.getBytes("UTF-8"));

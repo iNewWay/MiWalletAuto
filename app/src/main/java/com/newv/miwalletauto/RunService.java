@@ -29,6 +29,7 @@ public class RunService extends Service {
     static Context sCtx = null;
 
     private BroadcastReceiver mDone;
+    private BroadcastReceiver mRegrab;
     private android.os.PowerManager.WakeLock mWake;
     private final Handler mPoll = new Handler(Looper.getMainLooper());
     private long mStartAt = 0L;
@@ -128,11 +129,23 @@ public class RunService extends Service {
                 stopSelf();
             }
         };
+        // 页面被锁屏挡住时，钱包进程会发这条广播过来，由我们（有 root）负责亮屏解锁
+        mRegrab = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                boolean hard = i != null && i.getBooleanExtra("hard", false);
+                HookLog.log(RunService.this, "收到抢回前台请求 hard=" + hard);
+                WakeUp.regrab(RunService.this, hard);
+            }
+        };
         try {
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(mDone, new IntentFilter(RunState.ACTION_DONE), Context.RECEIVER_EXPORTED);
+                registerReceiver(mRegrab, new IntentFilter("com.newv.miwalletauto.ACTION_REGRAB"),
+                        Context.RECEIVER_EXPORTED);
             } else {
                 registerReceiver(mDone, new IntentFilter(RunState.ACTION_DONE));
+                registerReceiver(mRegrab, new IntentFilter("com.newv.miwalletauto.ACTION_REGRAB"));
             }
         } catch (Throwable ignored) {
         }
@@ -142,6 +155,14 @@ public class RunService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         boolean force = intent != null && intent.getBooleanExtra("force", false);
         HookLog.log(this, "保活服务启动 force=" + force);
+        // 系统规定：每次 startForegroundService() 之后都必须跟一次 startForeground()，
+        // 否则 5 秒后直接抛 ForegroundServiceDidNotStartInTimeException 把进程干掉。
+        // 服务已经在跑的时候 onCreate 不会再来一遍，只能在这里补一次。
+        try {
+            startForeground(NOTI_ID, buildNotification());
+        } catch (Throwable t) {
+            HookLog.log(this, "前台服务补启动失败：" + t);
+        }
         // 同一次触发别重复叠加；但也别因为白天领过一次就把后面的机会全放掉
         // （页面一天可能给两轮，早上领完下午还有入口），交给页面自己判断有没有得领。
         if (!force && Prefs.lastRunAt(this) > 0

@@ -581,6 +581,31 @@
   var ready = /兑换会员|做任务|玩家视界|领会员/.test(text);
   if (!ready && S.phase === 'wait') return;
 
+  // 页面被锁屏或别的界面挡住时，WebView 会一直报"不可见"，这时候点什么都没用。
+  // 不能傻等：超过 25 秒就让 Java 那边亮屏、上滑解锁，把活动页抢回前台。
+  try {
+    if (document.visibilityState && document.visibilityState !== 'visible') {
+      S.hiddenAt = S.hiddenAt || now();
+      var hidMs = now() - S.hiddenAt;
+      if (S.tick % 5 === 0) L('page hidden ' + Math.round(hidMs / 1000) + 's, waiting');
+      if (hidMs > 100000) {
+        // 亮屏、上滑、重开页面都试过还是不可见，说明手机停在密码锁屏上，
+        // 这种状态页面根本不会动，再等下去只是白耗电，直接收工。
+        L('页面被锁屏挡住解不开，先收工');
+        wrapUp('被锁屏挡住');
+        return;
+      }
+      if (!S.regrabAt || now() - S.regrabAt > 25000) {
+        S.regrabAt = now();
+        var hard = hidMs > 50000;
+        L('page hidden too long -> regrab hard=' + hard);
+        try { if (window.mwAuto && window.mwAuto.regrab) window.mwAuto.regrab(hard); } catch (e) {}
+      }
+      return;
+    }
+    S.hiddenAt = 0;
+  } catch (e) {}
+
   // 开奖 / 领奖优先级最高，任何页面、任何阶段都先处理
   // 开奖弹窗一出现就只做一件事：把「開」点开。奖励是浏览任务做完才发的，
   // 弹窗就是最后一步，绝不能再跳网页、也不能点弹窗以外的任何东西。
@@ -726,13 +751,6 @@
         saveS();
         return;
       }
-      // 原生页（广告页 / 官方浏览页）盖在上面时别打断，等它自己回来
-      try {
-        if (document.visibilityState && document.visibilityState !== 'visible') {
-          if (S.tick % 5 === 0) L('native page on top, waiting');
-          return;
-        }
-      } catch (e) {}
       if (tNow2 - S.tapAt < 12000) {
         if (S.tick % 5 === 0) L('wait after tap ' + Math.round((tNow2 - S.tapAt) / 1000) + 's');
         return;
