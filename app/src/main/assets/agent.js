@@ -313,6 +313,7 @@
       S.phase = 'wait'; S.t0 = now(); S.tick = 0; S.tries = 0;
       S.videoDone = false; S.taskClicked = {}; S.actions = 0; S.done = false;
       S.deadline = now() + 10 * 60 * 1000; S.lastLog = '';
+      S.grewTotal = 0;
       L('agent start');
     } else {
       S.tick = 0; S.done = false;
@@ -333,7 +334,9 @@
         fbAt: S.fbAt, fbTries: S.fbTries, tapAt: S.tapAt, claim: S.claim, claimH: S.claimH,
         tapTx: S.tapTx, tapN: S.tapN, manualTries: S.manualTries,
         offPage: S.offPage, riskReported: S.riskReported,
-        balFirst: S.balFirst, balLast: S.balLast
+        balFirst: S.balFirst, balLast: S.balLast,
+        grewTotal: S.grewTotal, coolUntil: S.coolUntil, doneSeenAt: S.doneSeenAt,
+        offAt: S.offAt, wantReload: S.wantReload, reloadAt: S.reloadAt
       }));
     } catch (e) {}
   }
@@ -355,11 +358,12 @@
     DONE(r, d);
   }
 
-  // 收尾：把这次实际领到的时长报上去（优先用开奖弹窗读到的数字，其次用余额差）
+  // 收尾：把这次实际领到的时长报上去（一轮里可能领了好几次，累加）
   function wrapUp(why) {
     S.videoDone = true;
     var grew = 0;
-    if (S.claimH > 0) grew = Math.round(S.claimH * 10) / 10;
+    if (S.grewTotal > 0) grew = Math.round(S.grewTotal * 10) / 10;
+    else if (S.claimH > 0) grew = Math.round(S.claimH * 10) / 10;
     else if (S.balFirst != null && S.balLast != null && S.balLast > S.balFirst)
       grew = Math.round((S.balLast - S.balFirst) * 24 * 10) / 10;
     if (grew > 0) finish('ok', '今天领到 ' + grew + ' 小时会员时长，明天这个点再来');
@@ -496,15 +500,28 @@
     if (S.rpAt && t - S.rpAt < 5000) return true;   // 开奖动画播完再动
     // 弹窗里的「0小时 / 视频会员时长」说明是还没开的红包；读到非 0 的数字就是已经领到了
     if (S.claimH > 0) {
-      // 领到就关窗收尾，别在已经领完的恭喜页上乱点
+      // 领到就关窗，但绝不在这里收工：一天会放好几轮，领完这一轮还要看有没有下一轮。
       var cl = q('.popup-close');
       if (cl && visible(cl)) { click(cl); tapNative(cl); L('rp: 领到了 ' + (S.claim || '') + '，关窗'); }
       else {
         var c2 = findTextButton(/^(开心收下|知道了|关闭|确定)$/, null);
         if (c2) { click(c2.el); tapNative(c2.el); L('rp: 领到了 ' + (S.claim || '') + '，收下'); }
       }
-      L('rp: 已领到 ' + S.claimH + ' 小时，收尾');
-      wrapUp('已经领到时长');
+      S.grewTotal = Math.round(((S.grewTotal || 0) + S.claimH) * 10) / 10;
+      L('rp: 这一步领到 ' + S.claimH + ' 小时，今天累计 ' + S.grewTotal);
+      try { CLAIMNUM(S.grewTotal); } catch (e) {}
+      say('领到时长，看看还有没有下一轮');
+      S.claimH = 0; S.claim = '';
+      S.rpAt = 0; S.rpCount = 0; S.dumpRP = 0; S.rpDone = 0;
+      S.tapAt = 0; S.tapTx = ''; S.fbTries = 0; S.tries = 0; S.rounds = 0;
+      S.doneSeenAt = 0;
+      // 刚领完页面按钮会短暂停在「今日会员已领取」，这是过渡态，
+      // 得留出时间等它变成「再看10秒 继续领时长」，否则会误判成今天领完了。
+      S.coolUntil = now() + 20000;
+      S.wantReload = 1;
+      S.reloadAt = now() + 2500;
+      setPhase('check', '领到一次，等页面刷新看下一轮');
+      saveS();
       return true;
     }
     if ((S.rpCount || 0) >= 10) return false;
@@ -620,17 +637,30 @@
     return;
   }
 
-  // 只在本活动页干活；跳到记录页/榜单页/外部页一律不动（浏览阶段例外，它要自己回来）
+  // 只在本活动页干活；跳到记录页/榜单页/外部页就等着
   if (S.phase !== 'browse') {
     var path = '';
     try { path = location.pathname || ''; } catch (e) {}
     var onActivity = /\/mp\/activity\/videoActivity$/.test(path) || path === '/mp/activity/videoActivity'
             || /\/mp\/activity\/videoActivity\/noAdFallback/.test(path);
     if (!onActivity) {
-      if (!S.offPage) { S.offPage = 1; L('off-activity page, idle: ' + path); }
+      if (!S.offPage) { S.offPage = 1; S.offAt = now(); L('off-activity page, idle: ' + path); }
+      // 点「看10秒 领会员」会跳到漫画页/广告页，那边浏览完本来就该自己回来。
+      // 但锁屏、页面卡住、或者那边不跳回来时，会一直干等（实测干等了两分钟）。
+      // 所以离开超过 25 秒就自己跳回活动页；页面正在放广告/倒计时时不打扰。
+      var offMs = now() - (S.offAt || now());
+      if (S.tick % 5 === 0) L('off-activity ' + Math.round(offMs / 1000) + 's p=' + path);
+      var busy = /秒|倒计时|广告|播放中|加载/.test(text);
+      if (offMs > 25000 && !busy) {
+        L('离开活动页太久，自己跳回去');
+        S.offPage = 0; S.offAt = 0; saveS();
+        location.href = 'https://m.jr.airstarfinance.net/mp/activity/videoActivity'
+          + '?from=mipay_indexcard_TVcard&_noDarkMode=true&_transparentNaviBar=true'
+          + '&_statusBarHeight=127&mwaSilent=1';
+      }
       return;
     }
-    S.offPage = 0;
+    S.offPage = 0; S.offAt = 0;
   }
 
   if (S.phase === 'wait') { setPhase('check'); return; }
@@ -691,25 +721,42 @@
 
   // ---- 阶段 1：判断今日是否已领 + 多轮「再看X秒继续领会员」 ----
   if (S.phase === 'check') {
+    // 领到一次后请求过一次刷新，目的是让页面放出下一轮的入口
+    if (S.wantReload && now() > (S.reloadAt || 0)) {
+      S.wantReload = 0; saveS();
+      L('刷新活动页，看看还有没有下一轮');
+      try { location.reload(); return; } catch (e) {}
+    }
+
     var pb = pickBtn();
     var adBtn = pb ? pb.el : null;
     var t1 = pb ? pb.t : '';
     var dis = adBtn && (adBtn.className || '').indexOf('disabled') >= 0;
-    L('check ad-btn="' + t1 + '" disabled=' + dis + ' y=' + (pb ? Math.round(pb.r.top) : -1) + ' round=' + (S.rounds || 0));
+    L('check ad-btn="' + t1 + '" disabled=' + dis + ' y=' + (pb ? Math.round(pb.r.top) : -1)
+      + ' round=' + (S.rounds || 0) + ' got=' + (S.grewTotal || 0));
     if (!S.dumpCheck) { S.dumpCheck = 1; DUMP('CHECK r' + (S.rounds || 0)); }
 
-    // 唯一的结束判断：按钮变成「今日会员已领取」。
-    // 「开提醒」只是旁边一个小开关（开关提醒用的），跟领没领到没有半点关系，绝不能拿来判断。
-    if (/今日会员已领取/.test(t1) || (!t1 && /今日会员已领取/.test(text))) {
-      S.videoDone = true;
+    // 唯一的结束判断：按钮明确变成「今日会员已领取」。
+    // 「开提醒」只是一个小开关，跟领没领到没半点关系，绝不拿来判断。
+    // 也不再拿整页文字兜底：页面上有大量隐藏的模板副本，整页搜很容易误判成"今天领完了"，
+    // 之前"领一次就收工、明明还有第二次"就是这么来的。
+    if (/今日会员已领取/.test(t1)) {
+      if (S.coolUntil && now() < S.coolUntil) {
+        if (S.tick % 5 === 0) L('刚领完，等页面放出下一轮');
+        return;
+      }
+      S.doneSeenAt = S.doneSeenAt || now();
+      if (now() - S.doneSeenAt < 4000) {
+        if (S.tick % 5 === 0) L('确认是不是真的领完了');
+        return;
+      }
       say('今天的会员时长已经领好了');
-      var grew0 = (S.balFirst != null && S.balLast != null && S.balLast > S.balFirst)
-          ? Math.round((S.balLast - S.balFirst) * 24 * 10) / 10 : 0;
-      finish('ok', grew0 > 0
-        ? '今天领到 ' + grew0 + ' 小时会员时长，明天这个点再来'
+      finish('ok', (S.grewTotal > 0)
+        ? '今天领到 ' + (Math.round(S.grewTotal * 10) / 10) + ' 小时会员时长，明天这个点再来'
         : '今天的会员时长已经领好了（页面显示今日已领取），明天这个点再来');
       return;
     }
+    S.doneSeenAt = 0;
     var target = null, targetTx = '';
     if (adBtn && !dis && /领|看|秒|视频/.test(t1) && !/提醒|下载|邀请/.test(t1)) {
       target = adBtn; targetTx = t1;
@@ -730,7 +777,7 @@
     if (target) {
       var tNow2 = now();
       // 领够几轮就收，别一直空转
-      if ((S.rounds || 0) >= 8) {
+      if ((S.rounds || 0) >= 12) {
         say('领了几轮，收尾');
         wrapUp('已经连领好几轮了');
         return;
@@ -784,8 +831,23 @@
       return;
     }
 
-    if (S.tries++ < 6) return;
-    S.videoDone = true;
+    // 找不到按钮别急着收工：页面还在加载、刚刷出下一轮、或者窗口被别的界面盖住，
+    // 这几种情况下 DOM 里明明有字，但元素量不到尺寸，点什么都没反应（实测能白等好几分钟）。
+    // 所以这里不干等：读不到主按钮就请 Java 把活动页抢回前台、亮屏，给它足够时间自己恢复。
+    if (pb == null) {
+      if (!S.missAt || now() - S.missAt > 15000) {
+        S.missAt = now();
+        S.missN = (S.missN || 0) + 1;
+        L('读不到主按钮，请把活动页抢回前台 #' + S.missN);
+        try { if (window.mwAuto && window.mwAuto.regrab) window.mwAuto.regrab(S.missN > 1); } catch (e) {}
+      }
+    } else {
+      S.missAt = 0; S.missN = 0;
+    }
+    if (S.tries++ < 90) {
+      if (S.tick % 5 === 0) L('no entry yet ' + S.tries + 's');
+      return;
+    }
     say('今天已经没有可领的入口了');
     wrapUp('页面没有可点的领会员入口');
     return;
