@@ -110,6 +110,28 @@ public class JsBridge {
         }
     }
 
+    /** 浏览页（漫画页）停留够时间后：把这张子页面关掉，回到下面等着的活动页 */
+    @JavascriptInterface
+    public void closeBrowse() {
+        try {
+            android.app.Activity a = HookEntry.sChildActivity == null ? null : HookEntry.sChildActivity.get();
+            if (a == null) {
+                HookEntry.log("closeBrowse: no subpage to close");
+                return;
+            }
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                try {
+                    a.finish();
+                    HookEntry.log("closeBrowse: 浏览页已关闭，回活动页");
+                } catch (Throwable t) {
+                    HookEntry.log("closeBrowse finish fail: " + t);
+                }
+            });
+        } catch (Throwable t) {
+            HookEntry.log("closeBrowse fail: " + t);
+        }
+    }
+
     /** 本次开奖领到多少（小时） */
     @JavascriptInterface
     public void claim(double hours) {

@@ -595,8 +595,13 @@
   if (!text || text.length < 40) return;                       // 页面还没渲染
   if (/加载中|精彩即将呈现/.test(text) && text.length < 200) return;
 
+  // 浏览页（漫画页 noAdFallback）本来就没有活动页那些字（"兑换会员/做任务/领会员"），
+  // 而它一进来是全新的脚本环境、phase 默认是 wait —— 不能拿活动页的「没加载好」门槛把它拦在门外，
+  // 否则会整晚空等（实测 12-24 00:10 就卡在漫画页 4 分钟一动不动）。
+  var isFbPage = false;
+  try { isFbPage = (location.pathname || '').indexOf('noAdFallback') >= 0; } catch (e) {}
   var ready = /兑换会员|做任务|玩家视界|领会员/.test(text);
-  if (!ready && S.phase === 'wait') return;
+  if (!ready && S.phase === 'wait' && !isFbPage) return;
 
   // 页面被锁屏或别的界面挡住时，WebView 会一直报"不可见"，这时候点什么都没用。
   // 不能傻等：超过 25 秒就让 Java 那边亮屏、上滑解锁，把活动页抢回前台。
@@ -606,7 +611,16 @@
       // 本页这时候「不可见」是正常的：安静等着它走完回来。
       // 不许去抢前台（上滑/返回会把新页面搅乱），更不许当成被锁屏挡住提前收工。
       if (S.tapAt) {
-        if (S.tick % 5 === 0) L('page covered after tap ' + Math.round((now() - S.tapAt) / 1000) + 's, waiting');
+        var covMs = now() - S.tapAt;
+        // 兜底：正常十几秒后浏览页会自己关掉回来；超过 1 分钟还没回来说明子页面那边卡住了，
+        // 直接请 Java 把那张子页面关掉，让本页继续（最多试 3 次，每次隔 20 秒）。
+        if (S.covAt && S.covAt < S.tapAt) { S.covAt = 0; S.covN = 0; }
+        if (covMs > 60000 && (!S.covAt || now() - S.covAt > 20000) && (S.covN || 0) < 3) {
+          S.covAt = now(); S.covN = (S.covN || 0) + 1;
+          L('covered ' + Math.round(covMs / 1000) + 's after tap -> close subpage #' + S.covN);
+          try { if (window.mwAuto && window.mwAuto.closeBrowse) window.mwAuto.closeBrowse(); } catch (e) {}
+        }
+        if (S.tick % 5 === 0) L('page covered after tap ' + Math.round(covMs / 1000) + 's, waiting');
         return;
       }
       S.hiddenAt = S.hiddenAt || now();
@@ -702,6 +716,17 @@
   // 停留够 10 秒再回活动页，奖励会在活动页弹出「开」
   try {
     if ((location.pathname || '').indexOf('noAdFallback') >= 0) {
+      // 已经叫过「关掉本页」了：等 4 秒还没退出去就直接本页跳回活动页（别再从头计时）
+      if (S.fbByeAt) {
+        if (now() - S.fbByeAt > 4000) {
+          S.fbByeAt = 0;
+          L('closeBrowse no effect, goto activity url');
+          location.href = 'https://m.jr.airstarfinance.net/mp/activity/videoActivity'
+            + '?from=mipay_indexcard_TVcard&_noDarkMode=true&_transparentNaviBar=true'
+            + '&_statusBarHeight=127&mwaSilent=1';
+        }
+        return;
+      }
       var fbSaved = 0;
       try { fbSaved = parseFloat(localStorage.getItem('__MWA_FB') || '0') || 0; } catch (e) {}
       // 隔了很久的旧时间戳不能算（否则一到页面就当成「已停留够 10 秒」直接跳走，白浏览）
@@ -716,14 +741,15 @@
         scrollSim();
         return;
       }
+      S.fbByeAt = now();
       L('fallback page done (' + Math.round(fbPassed / 1000) + 's), back to activity');
       say('浏览完成，回活动页领时长');
       S.fbAt = 0;
       try { localStorage.removeItem('__MWA_FB'); } catch (e) {}
       saveS();
-      location.href = 'https://m.jr.airstarfinance.net/mp/activity/videoActivity'
-        + '?from=mipay_indexcard_TVcard&_noDarkMode=true&_transparentNaviBar=true'
-        + '&_statusBarHeight=127&mwaSilent=1';
+      // 请 Java 把这张浏览页（LinkableActivity 子页面）关掉，回到下面一直等着的活动页；
+      // 和手动按返回键是同一条路：回去后点一下入口，页面就会弹出「领取奖励」。
+      try { if (window.mwAuto && window.mwAuto.closeBrowse) window.mwAuto.closeBrowse(); } catch (e) {}
       return;
     }
   } catch (e) {}

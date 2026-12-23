@@ -37,6 +37,10 @@ public class HookEntry implements IXposedHookLoadPackage {
     /** 最近一次被注入的真实活动页 WebView（触摸注入要用它，隐藏 WebView 那个是 null） */
     private static volatile WebView sLastRealWv = null;
 
+    /** 跑任务时在活动页上面另开的浏览页（漫画页 noAdFallback）实例。
+     *  JsBridge.closeBrowse() 用它把这张子页面关掉，回到下面等着的活动页。 */
+    static volatile java.lang.ref.WeakReference<android.app.Activity> sChildActivity = null;
+
     static WebView lastRealWebView() {
         return sLastRealWv;
     }
@@ -225,6 +229,7 @@ public class HookEntry implements IXposedHookLoadPackage {
                                     log("LINKABLE warm mode: 显示在锁屏之上跑");
                                 } else {
                                     log("LINKABLE 子页面（浏览页）：也挂到锁屏之上跑");
+                                    sChildActivity = new java.lang.ref.WeakReference<>(a);
                                 }
                                 showOnLockScreen(a);
                                 // 兜底：warm 的活动页万一 agent 没跑起来，8 分钟后自己关掉
