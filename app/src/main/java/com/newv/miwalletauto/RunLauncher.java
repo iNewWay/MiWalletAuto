@@ -50,7 +50,8 @@ public class RunLauncher {
     /** 用 root 拉起钱包进程（不显示界面），并顺手把这个进程设成不易被回收。返回 pid，失败返回空串。 */
     private static String rootWake(Context c, String tag) {
         try {
-            java.io.File sh = new java.io.File(c.getCacheDir(), "mwa_wake.sh");
+            // 文件名带时间戳：两次拉起撞在一起时，共用一个文件名会互相踩掉
+            java.io.File sh = new java.io.File(c.getCacheDir(), "mwa_wake_" + System.nanoTime() + ".sh");
             String script =
                     // 半夜手机在深度休眠：先把自己和钱包临时拉出休眠名单，否则 CPU 被冻、网络被断
                     "cmd deviceidle tempwhitelist -d 600000 com.newv.miwalletauto >/dev/null 2>&1\n"

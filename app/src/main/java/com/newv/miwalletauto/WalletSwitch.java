@@ -38,7 +38,8 @@ public class WalletSwitch {
                         + "restorecon $P\n"
                         + "chmod 660 $P\n"
                         + "cat $P\n";
-                sh = new File(app.getCacheDir(), "mwa_sw.sh");
+                // 临时脚本名带时间戳：广播可能连着来两次，共用同一个文件名会互相把脚本删掉（code=127）
+                sh = new File(app.getCacheDir(), "mwa_sw_" + System.nanoTime() + ".sh");
                 try (FileOutputStream o = new FileOutputStream(sh)) {
                     o.write(script.getBytes(StandardCharsets.UTF_8));
                     o.getFD().sync();

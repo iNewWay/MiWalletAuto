@@ -10,6 +10,11 @@ public class AlarmReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         Scheduler.schedule(context); // 先把明天的闹钟挂上
+        // 顺手把钱包侧开关文件补一遍（钱包那边万一被清数据/丢文件，这里自愈）
+        try {
+            WalletSwitch.write(context, Prefs.autoRun(context));
+        } catch (Throwable ignored) {
+        }
         if (!Prefs.autoEnabled(context)) return;
         // 不再因为“今天已经领过”就跳过：页面一天可能给两轮，领没领到由页面自己判断
         Prefs.setManualPending(context, false);
