@@ -211,37 +211,28 @@ public class HookEntry implements IXposedHookLoadPackage {
                                 }
                                 if (it != null) log("  data=" + it.getDataString() + " flags=" + it.getFlags());
                                 boolean warm = b != null && b.getBoolean("mwa_warm", false);
-                                if (!warm) return;
-                                log("LINKABLE warm mode: 显示在锁屏之上跑");
-                                SilentRunner.sWarmAt = System.currentTimeMillis();
-                                // 不再因为"今天已经领过"就关掉：一天会放好几轮，交给页面判断
-                                // 关键：手机半夜停在图案锁屏上，root 也解不开，后台窗口永远"不可见"。
-                                // 这里让活动页直接显示在锁屏之上（亮屏 + 盖在锁屏上），
-                                // 页面就是真的可见，能正常跑完；跑完 Activity 退出，锁屏照旧。
-                                final android.app.Activity fa = a;
-                                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-                                    try {
-                                        fa.setShowWhenLocked(true);
-                                        fa.setTurnScreenOn(true);
-                                        android.view.Window w = fa.getWindow();
-                                        if (w != null) {
-                                            w.setDimAmount(0f);
-                                            w.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
-                                                    | android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                                                    | android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                                            android.view.WindowManager.LayoutParams lp = w.getAttributes();
-                                            lp.screenBrightness = 0.02f;   // 压到最暗，别半夜晃眼
-                                            w.setAttributes(lp);
-                                        }
-                                        log("LINKABLE 已挂到锁屏之上，亮度压到最暗");
-                                    } catch (Throwable t) {
-                                        log("LINKABLE 挂锁屏失败: " + t);
-                                    }
-                                });
-                                // 兜底：万一 agent 没跑起来，8 分钟后自己关掉
-                                final android.os.Handler h = new android.os.Handler(
-                                        android.os.Looper.getMainLooper());
-                                h.postDelayed(a::finish, 480000L);
+                                // 点「看10秒 领会员」后，钱包还会另开一个新的 LinkableActivity 实例来加载浏览页
+                                // （.../videoActivity/noAdFallback），它的 Intent 里没有 mwa_warm。
+                                // 这种子页面如果不管，会被锁屏压在底下（onStop + 不可见），流程就卡死在这一步。
+                                // 所以只要还在跑任务的这段时间里（warm 拉起后 20 分钟内 / 正在跑），
+                                // 所有 LinkableActivity 实例一律挂到锁屏之上。
+                                boolean inRun = !warm && (SilentRunner.sRunning
+                                        || (SilentRunner.sWarmAt > 0
+                                        && System.currentTimeMillis() - SilentRunner.sWarmAt < 20 * 60 * 1000L));
+                                if (!warm && !inRun) return;
+                                if (warm) {
+                                    SilentRunner.sWarmAt = System.currentTimeMillis();
+                                    log("LINKABLE warm mode: 显示在锁屏之上跑");
+                                } else {
+                                    log("LINKABLE 子页面（浏览页）：也挂到锁屏之上跑");
+                                }
+                                showOnLockScreen(a);
+                                // 兜底：warm 的活动页万一 agent 没跑起来，8 分钟后自己关掉
+                                if (warm) {
+                                    final android.os.Handler h = new android.os.Handler(
+                                            android.os.Looper.getMainLooper());
+                                    h.postDelayed(a::finish, 480000L);
+                                }
                             } catch (Throwable ignored) {
                             }
                         }
@@ -249,6 +240,33 @@ public class HookEntry implements IXposedHookLoadPackage {
             log("hooked LinkableActivity.onCreate");
         } catch (Throwable t) {
             log("hook LinkableActivity fail: " + t);
+        }
+
+        // 活动页已经在的时候再 am start，系统会把 Intent 交给已有实例（走 onNewIntent），
+        // 不会走 onCreate —— 这时候也要把 warm 补上，不然页面还是被锁在下面。
+        try {
+            XposedHelpers.findAndHookMethod(
+                    XposedHelpers.findClass("com.xiaomi.jr.scaffold.LinkableActivity", lpparam.classLoader),
+                    "onNewIntent", android.content.Intent.class, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                android.app.Activity a = (android.app.Activity) param.thisObject;
+                                android.content.Intent it = (android.content.Intent) param.args[0];
+                                if (it == null) return;
+                                android.os.Bundle b = it.getExtras();
+                                boolean warm = b != null && b.getBoolean("mwa_warm", false);
+                                if (!warm) return;
+                                log("LINKABLE onNewIntent warm：复用已有实例，补挂到锁屏之上");
+                                SilentRunner.sWarmAt = System.currentTimeMillis();
+                                showOnLockScreen(a);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    });
+            log("hooked LinkableActivity.onNewIntent");
+        } catch (Throwable t) {
+            log("hook LinkableActivity.onNewIntent fail: " + t);
         }
 
         try {
@@ -267,6 +285,31 @@ public class HookEntry implements IXposedHookLoadPackage {
         } catch (Throwable t) {
             log("hook loadDataWithBaseURL fail: " + t);
         }
+    }
+
+    /** 让活动页直接显示在锁屏之上（亮屏 + 盖在锁屏上），亮度压到最暗别半夜晃眼。
+     *  手机半夜停在图案锁屏上，root 也解不开，后台窗口永远「不可见」；
+     *  挂到锁屏之上以后页面就是真的可见，能正常跑完；跑完 Activity 退出，锁屏照旧。 */
+    static void showOnLockScreen(final android.app.Activity a) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try {
+                a.setShowWhenLocked(true);
+                a.setTurnScreenOn(true);
+                android.view.Window w = a.getWindow();
+                if (w != null) {
+                    w.setDimAmount(0f);
+                    w.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                            | android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                            | android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    android.view.WindowManager.LayoutParams lp = w.getAttributes();
+                    lp.screenBrightness = 0.02f;   // 压到最暗，别半夜晃眼
+                    w.setAttributes(lp);
+                }
+                log("LINKABLE 已挂到锁屏之上，亮度压到最暗");
+            } catch (Throwable t) {
+                log("LINKABLE 挂锁屏失败: " + t);
+            }
+        });
     }
 
     private void ensureAttached(WebView wv) {

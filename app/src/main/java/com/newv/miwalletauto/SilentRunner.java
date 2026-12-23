@@ -32,7 +32,8 @@ public class SilentRunner {
     static volatile WebView sWv = null;
     private static volatile boolean sInited = false;
     private static volatile long sLastStart = 0L;
-    private static volatile boolean sRunning = false;
+    /** 正在跑（HookEntry 判断要不要把后续新开的 LinkableActivity 也挂到锁屏之上时要用） */
+    static volatile boolean sRunning = false;
     private static volatile long sRunStart = 0L;
     /** 上一次拉起预热活动页的时间，用于避免重复拉起 */
     static volatile long sWarmAt = 0L;
@@ -382,6 +383,7 @@ public class SilentRunner {
     /** 一次任务结束：关掉页面，释放资源。 */
     public static void onRunFinished() {
         sRunning = false;
+        sWarmAt = 0;   // 这一轮结束，之后自己手动打开活动页就按普通模式来（不挂锁屏、不压暗）
         // 跑完顺手把明天的闹钟挂上，形成闭环
         try {
             WalletScheduler.scheduleNext(HookEntry.appContext());

@@ -81,11 +81,14 @@ public class RunLauncher {
                             + "  input keyevent 82 2>/dev/null\n"
                             + "  sleep 1\n"
                             + "fi\n"
-                            // 关键：把活动页用 root 直接打开。屏幕已解锁，WebView 带的是钱包自己的登录态
+                            // 关键：把活动页用 root 直接打开，并带 mwa_warm 让它挂到锁屏之上
+                            // （--ez 才是布尔 extra；用 -e 传的是字符串，读出来是 false，就白搭）
+                            // 屏幕已解锁的时刻先走上面的上滑；没解开也靠 mwa_warm 显示在锁屏之上
                             + "am start -n com.mipay.wallet/com.xiaomi.jr.scaffold.LinkableActivity"
                             + " -e url 'https://m.jr.airstarfinance.net/mp/activity/videoActivity"
                             + "?from=mipay_indexcard_TVcard&_noDarkMode=true&_transparentNaviBar=true&mwaSilent=1'"
-                            + " -f 0x20200000 >/dev/null 2>&1\n"
+                            + " -e page_type 1 -e __mifi_deeplink_target_type ACTIVITY"
+                            + " --ez mwa_warm true --activity-no-animation >/dev/null 2>&1\n"
                             + "echo \"pid=$P\"\n";
             java.io.FileOutputStream fo = new java.io.FileOutputStream(sh);
             fo.write(script.getBytes("UTF-8"));
@@ -144,7 +147,7 @@ public class RunLauncher {
                     + " -e url 'https://m.jr.airstarfinance.net/mp/activity/videoActivity"
                     + "?from=mipay_indexcard_TVcard&_noDarkMode=true&_transparentNaviBar=true'"
                     + " -e page_type 1 -e __mifi_deeplink_target_type ACTIVITY"
-                    + " -e mwa_warm true --activity-no-animation";
+                    + " --ez mwa_warm true --activity-no-animation";
             Process p = Runtime.getRuntime().exec(new String[]{"/system/bin/su", "-c", cmd});
             int code = p.waitFor();
             if (code == 0) {

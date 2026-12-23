@@ -257,7 +257,7 @@
   // 活动页主按钮在 DOM 里有多份模板副本（有的在视口外 y=-462 / 有的隐藏），
   // querySelector 拿到的经常不是屏幕上那个，点到屏幕外自然毫无反应。
   // 这里只挑被浏览器认为可见、且完整落在当前视口里的那一份。
-  function pickBtn() {
+  function pickBtn(allowRemind) {
     var list = qa('.ad-btn-wrap,.center-btn');
     var vh = window.innerHeight || 800;
     var best = null, bestScore = -1;
@@ -269,7 +269,7 @@
       if (r.top < -4 || r.bottom > vh + 4) continue;      // 必须整个在视口里
       var t = txt(el);
       if (t.length > 30) continue;
-      if (/提醒/.test(t)) continue;   // 「开提醒」只是个小开关，一律不碰
+      if (!allowRemind && /提醒/.test(t)) continue;   // 「开提醒」这类一律不碰（只读不算点）
       var sc = 1;
       if (/领会员|点击领|继续领|看\d+秒|领时长/.test(t)) sc += 10;
       if (/今日会员已领取/.test(t)) sc += 3;
@@ -287,7 +287,7 @@
         if (r2.width < 60) continue;
         var t2 = txt(e2);
         if (!t2 || t2.length > 30) continue;
-        if (/提醒/.test(t2)) continue;   // 兜底这里也不许碰提醒
+        if (!allowRemind && /提醒/.test(t2)) continue;   // 兜底这里也不许碰提醒
         best = { el: e2, t: t2, r: r2 };
         break;
       }
@@ -602,6 +602,13 @@
   // 不能傻等：超过 25 秒就让 Java 那边亮屏、上滑解锁，把活动页抢回前台。
   try {
     if (document.visibilityState && document.visibilityState !== 'visible') {
+      // 刚点了「看10秒 领会员」后，钱包会另开一个页面（浏览页/广告页）盖在上面，
+      // 本页这时候「不可见」是正常的：安静等着它走完回来。
+      // 不许去抢前台（上滑/返回会把新页面搅乱），更不许当成被锁屏挡住提前收工。
+      if (S.tapAt) {
+        if (S.tick % 5 === 0) L('page covered after tap ' + Math.round((now() - S.tapAt) / 1000) + 's, waiting');
+        return;
+      }
       S.hiddenAt = S.hiddenAt || now();
       var hidMs = now() - S.hiddenAt;
       if (S.tick % 5 === 0) L('page hidden ' + Math.round(hidMs / 1000) + 's, waiting');
@@ -697,6 +704,8 @@
     if ((location.pathname || '').indexOf('noAdFallback') >= 0) {
       var fbSaved = 0;
       try { fbSaved = parseFloat(localStorage.getItem('__MWA_FB') || '0') || 0; } catch (e) {}
+      // 隔了很久的旧时间戳不能算（否则一到页面就当成「已停留够 10 秒」直接跳走，白浏览）
+      if (fbSaved && (now() - fbSaved > 5 * 60 * 1000 || fbSaved > now())) fbSaved = 0;
       var fbBase = Math.max(S.fbAt || 0, fbSaved) || now();
       if (fbBase > now()) fbBase = now();
       S.fbAt = fbBase;
@@ -731,16 +740,20 @@
     var pb = pickBtn();
     var adBtn = pb ? pb.el : null;
     var t1 = pb ? pb.t : '';
+    // 大按钮的原文（连「开提醒」这种也读出来，只用来判断今天是不是领完了，绝不会去点它）
+    var pbAny = pickBtn(true);
+    var tAny = pbAny ? pbAny.t : '';
     var dis = adBtn && (adBtn.className || '').indexOf('disabled') >= 0;
-    L('check ad-btn="' + t1 + '" disabled=' + dis + ' y=' + (pb ? Math.round(pb.r.top) : -1)
+    L('check ad-btn="' + t1 + '" any="' + tAny + '" disabled=' + dis + ' y=' + (pb ? Math.round(pb.r.top) : ((pbAny && pbAny.r) ? Math.round(pbAny.r.top) : -1))
       + ' round=' + (S.rounds || 0) + ' got=' + (S.grewTotal || 0));
     if (!S.dumpCheck) { S.dumpCheck = 1; DUMP('CHECK r' + (S.rounds || 0)); }
 
-    // 唯一的结束判断：按钮明确变成「今日会员已领取」。
-    // 「开提醒」只是一个小开关，跟领没领到没半点关系，绝不拿来判断。
-    // 也不再拿整页文字兜底：页面上有大量隐藏的模板副本，整页搜很容易误判成"今天领完了"，
-    // 之前"领一次就收工、明明还有第二次"就是这么来的。
-    if (/今日会员已领取/.test(t1)) {
+    // 唯一的结束判断：大按钮（.ad-btn-wrap/.center-btn）自己变成没有入口的样子。
+    // 实测（2026-12-23 锁屏手动跑通）：当天所有机会都领完后，大按钮变成「开提醒 会员不漏领」，
+    // 并不是「今日会员已领取」；两种都算领完了。
+    // 顶部那个「提醒」小开关不是 .center-btn/.ad-btn-wrap，不在候选里，不会被拿来判断；
+    // 也不拿整页文字兜底：页面上有大量隐藏的模板副本，整页搜很容易误判成"今天领完了"。
+    if (/今日会员已领取|开提醒/.test(tAny)) {
       if (S.coolUntil && now() < S.coolUntil) {
         if (S.tick % 5 === 0) L('刚领完，等页面放出下一轮');
         return;
@@ -753,7 +766,7 @@
       say('今天的会员时长已经领好了');
       finish('ok', (S.grewTotal > 0)
         ? '今天领到 ' + (Math.round(S.grewTotal * 10) / 10) + ' 小时会员时长，明天这个点再来'
-        : '今天的会员时长已经领好了（页面显示今日已领取），明天这个点再来');
+        : '今天的会员时长已经领好了（页面已经没有可领的入口），明天这个点再来');
       return;
     }
     S.doneSeenAt = 0;
