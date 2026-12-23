@@ -244,27 +244,37 @@ public class HookEntry implements IXposedHookLoadPackage {
 
         // 活动页已经在的时候再 am start，系统会把 Intent 交给已有实例（走 onNewIntent），
         // 不会走 onCreate —— 这时候也要把 warm 补上，不然页面还是被锁在下面。
+        // 注意：LinkableActivity 自己没声明 onNewIntent（是继承来的），得沿父类链找。
         try {
-            XposedHelpers.findAndHookMethod(
-                    XposedHelpers.findClass("com.xiaomi.jr.scaffold.LinkableActivity", lpparam.classLoader),
-                    "onNewIntent", android.content.Intent.class, new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            try {
-                                android.app.Activity a = (android.app.Activity) param.thisObject;
-                                android.content.Intent it = (android.content.Intent) param.args[0];
-                                if (it == null) return;
-                                android.os.Bundle b = it.getExtras();
-                                boolean warm = b != null && b.getBoolean("mwa_warm", false);
-                                if (!warm) return;
-                                log("LINKABLE onNewIntent warm：复用已有实例，补挂到锁屏之上");
-                                SilentRunner.sWarmAt = System.currentTimeMillis();
-                                showOnLockScreen(a);
-                            } catch (Throwable ignored) {
-                            }
-                        }
-                    });
-            log("hooked LinkableActivity.onNewIntent");
+            Class<?> ac = XposedHelpers.findClass("com.xiaomi.jr.scaffold.LinkableActivity", lpparam.classLoader);
+            XC_MethodHook onNewIntentHook = new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        android.app.Activity a = (android.app.Activity) param.thisObject;
+                        android.content.Intent it = (android.content.Intent) param.args[0];
+                        if (it == null) return;
+                        android.os.Bundle b = it.getExtras();
+                        boolean warm = b != null && b.getBoolean("mwa_warm", false);
+                        if (!warm) return;
+                        log("LINKABLE onNewIntent warm：复用已有实例，补挂到锁屏之上");
+                        SilentRunner.sWarmAt = System.currentTimeMillis();
+                        showOnLockScreen(a);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            };
+            boolean hooked = false;
+            for (Class<?> k = ac; k != null && k != Object.class; k = k.getSuperclass()) {
+                try {
+                    XposedHelpers.findAndHookMethod(k, "onNewIntent", android.content.Intent.class, onNewIntentHook);
+                    hooked = true;
+                    log("hooked LinkableActivity.onNewIntent @ " + k.getName());
+                    break;
+                } catch (Throwable ignored) {
+                }
+            }
+            if (!hooked) log("hook LinkableActivity.onNewIntent fail: not found in hierarchy");
         } catch (Throwable t) {
             log("hook LinkableActivity.onNewIntent fail: " + t);
         }

@@ -30,6 +30,7 @@ public class TestReceiver extends BroadcastReceiver {
             // 外部直接开/关「自动领会员」总开关（调试、自动化都用得上）
             boolean on = i.getBooleanExtra("on", true);
             Prefs.setAutoRun(app, on);
+            Prefs.setAutoEnabled(app, on);   // 闹钟到点看的是它，少写这一行定了时也不会跑
             WalletSwitch.write(app, on);
             if (on) Scheduler.schedule(app);
             else Scheduler.cancel(app);
