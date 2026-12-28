@@ -80,6 +80,164 @@
   }
   function now() { return Date.now(); }
 
+  // ---------------- 记住「不跳转直连」要用的原料 ----------------
+  // 1) window.__MWA_QURL：钱包自己发的一条 generalActivity 请求 URL（带完整公共参数），
+  //    后面自己拼 clickTask / completeTask / luckDraw 时拿它当模板。
+  // 2) window.__MWA_TASK：getTask / getTaskList 里「浏览组」任务当前的 browsTaskId / browsClickUrlId。
+  function noteNet(u, res) {
+    try {
+      u = String(u || '');
+      if (u.indexOf('generalActivity/') < 0) return;
+      if (u.indexOf('tid=') > 0 && u.indexOf('oaid=') > 0 && u.indexOf('device=') > 0 && u.indexOf('appLimit=') > 0) {
+        window.__MWA_QURL = u;
+      }
+      if (res && /generalActivity\/getTask(List)?\?/.test(u)) {
+        var j = JSON.parse(res), v = j && j.value;
+        var list = v && (v.taskInfoList || (v.taskInfo ? [v.taskInfo] : null));
+        if (list && list.length) {
+          for (var i = 0; i < list.length; i++) {
+            var t = list[i], g = t && t.generalActivityUrlInfo;
+            if (!g || g.id == null || !g.browsClickUrlId) continue;
+            window.__MWA_TASK = {
+              taskId: t.taskId, taskCode: t.taskCode,
+              browsTaskId: String(g.id), browsClickUrlId: String(g.browsClickUrlId),
+              name: g.taskUrlName || '', url: g.taskUrl || ''
+            };
+            break;
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  // ---------------- 不跳转直连完成「看X秒 领会员」 ----------------
+  // 官方流程其实是三个接口：clickTask（点了）→ 等 ≥10 秒 → completeTask（返回 userTaskId）→ luckDraw（发奖）。
+  // 中间「跳去小红书/抖音浏览 10 秒」只是页面配合做的动作，接口不校验；
+  // 所以不点按钮（不触发 MIUI 跳转确认窗，也不用目标 App 已安装），自己按同样格式发这三个 GET。
+  var DC_CLICK_KEYS = ['tid','device','appLimit','activityCode','taskId','taskCode','app','oaid','regId','versionCode','versionName','sdk','release','isNfcPhone','channel','deviceType','system','visitEnvironment','userExtra','newBrowsTask','browsTaskId','browsClickUrlId','_deviceInfos'];
+  var DC_DONE_KEYS = ['tid','activityCode','app','oaid','regId','versionCode','versionName','sdk','release','isNfcPhone','channel','deviceType','system','visitEnvironment','userExtra','taskId','taskCode','browsTaskId','browsClickUrlId','clickEntryType','adInfoId','triggerId','festivalStatus','isTablet','componentStatus','_deviceInfos'];
+  var DC_DRAW_KEYS = ['tid','imei','device','appLimit','activityCode','userTaskId','app','oaid','regId','versionCode','versionName','sdk','release','isNfcPhone','channel','deviceType','system','visitEnvironment','userExtra','_deviceInfos'];
+
+  function dcQuery(kind, T, qurl, utid) {
+    if (!qurl || qurl.indexOf('?') < 0) return '';
+    var kv = {};
+    (qurl.split('?')[1] || '').split('&').forEach(function (p) {
+      var i = p.indexOf('=');
+      if (i > 0) kv[p.substring(0, i)] = p.substring(i + 1);
+    });
+    if (!kv.tid || !kv.oaid || !kv.regId) return '';
+    kv.imei = '';
+    if (kind !== 'draw') {
+      if (!T) return '';
+      kv.taskId = String(T.taskId); kv.taskCode = T.taskCode;
+      kv.browsTaskId = T.browsTaskId; kv.browsClickUrlId = T.browsClickUrlId;
+      kv.clickEntryType = ''; kv.adInfoId = ''; kv.triggerId = '';
+      kv.festivalStatus = '0'; kv.isTablet = 'false'; kv.componentStatus = '1';
+      kv.newBrowsTask = 'true';
+    }
+    kv.userTaskId = utid || '';
+    var keys = kind === 'click' ? DC_CLICK_KEYS : (kind === 'done' ? DC_DONE_KEYS : DC_DRAW_KEYS);
+    var out = [];
+    for (var i = 0; i < keys.length; i++) if (kv[keys[i]] != null) out.push(keys[i] + '=' + kv[keys[i]]);
+    var name = kind === 'click' ? 'clickTask' : (kind === 'done' ? 'completeTask' : 'luckDraw');
+    return '/mp/api/generalActivity/' + name + '?' + out.join('&');
+  }
+
+  function dcGet(url, cb) {
+    var nm = url.indexOf('clickTask') > 0 ? 'clickTask' : (url.indexOf('completeTask') > 0 ? 'completeTask' : 'luckDraw');
+    try {
+      var x = new XMLHttpRequest();
+      x.open('GET', url, true);
+      x.setRequestHeader('Accept', 'application/json, text/plain, */*');
+      x.onload = function () {
+        var j = null; try { j = JSON.parse(x.responseText); } catch (e) {}
+        L('直连 ' + nm + ' st=' + x.status + ' code=' + (j ? j.code : '?') + ' err=' + (j && j.error ? j.error : '')
+          + (j && j.value != null ? ' val=' + String(typeof j.value === 'string' ? j.value : JSON.stringify(j.value)).slice(0, 60) : ''));
+        try { cb(x.status, j); } catch (e) {}
+      };
+      x.onerror = function () { L('直连 ' + nm + ' 网络失败'); try { cb(-1, null); } catch (e) {} };
+      x.send();
+    } catch (e) { L('直连 ' + nm + ' 异常 ' + e); try { cb(-2, null); } catch (e2) {} }
+  }
+
+  // 返回 true 表示本拍由直连接管，主线不要再点按钮
+  function directTick(targetTx) {
+    var t = now();
+    if (S.dcDead) return false;
+    if (!/看\d+秒/.test(targetTx)) return false;
+    var dc = S.dc;
+    if (!dc || !dc.st) { dc = S.dc = { st: 'ready', at: t }; }
+
+    if (dc.st === 'won') {
+      // 上一轮直连领完了：页面刷新后若又冒出「看X秒」，说明还有下一轮机会，重新走一遍
+      if (t - dc.at < 5000) return true;
+      L('直连：又出现「' + targetTx + '」，还有机会，再来一轮');
+      dc.st = 'ready'; dc.at = t; dc.utid = ''; saveS();
+    }
+
+    if (dc.st === 'ready') {
+      var T = window.__MWA_TASK, Q = window.__MWA_QURL;
+      if (!T || !Q) {
+        if (t - (dc.at || t) > 20000) { L('直连：拿不到任务/公共参数，改回点按钮'); S.dcDead = 1; saveS(); return false; }
+        if (S.tick % 5 === 0) L('直连：等参数 task=' + (!!T) + ' q=' + (!!Q));
+        return true;
+      }
+      var u = dcQuery('click', T, Q);
+      if (!u) { L('直连：拼不出 clickTask 参数，改回点按钮'); S.dcDead = 1; saveS(); return false; }
+      dc.st = 'clicking'; dc.at = t; saveS();
+      L('直连：clickTask taskId=' + T.taskId + ' ' + T.taskCode + ' browsTaskId=' + T.browsTaskId + ' urlId=' + T.browsClickUrlId + ' (' + T.name + ')');
+      say('不跳转，直接做任务');
+      dcGet(u, function (st, j) {
+        if (j && j.code === 0) { dc.st = 'wait'; dc.at = now(); L('直连：clickTask 成功，等 12 秒'); }
+        else if ((S.grewTotal || 0) > 0) {
+          dc.st = 'dead'; S.dcDead = 1;
+          L('直连：clickTask 没成功，但今天已经领到过了，收尾');
+          finish('ok', '今天领到 ' + (Math.round(S.grewTotal * 10) / 10) + ' 小时会员时长，明天这个点再来');
+        } else { dc.st = 'dead'; S.dcDead = 1; L('直连：clickTask 没成功，改回点按钮'); }
+        saveS();
+      });
+      return true;
+    }
+    if (dc.st === 'clicking') { if (t - dc.at > 15000) { dc.st = 'dead'; S.dcDead = 1; saveS(); } return true; }
+    if (dc.st === 'wait') {
+      if (t - dc.at < 12000) { if (S.tick % 5 === 0) L('直连：等 ' + Math.round((t - dc.at) / 1000) + 's 再 completeTask'); return true; }
+      var u2 = dcQuery('done', window.__MWA_TASK, window.__MWA_QURL);
+      if (!u2) { S.dcDead = 1; saveS(); return false; }
+      dc.st = 'completing'; dc.at = t; saveS();
+      L('直连：completeTask');
+      dcGet(u2, function (st, j) {
+        if (j && j.code === 0 && j.value != null) {
+          dc.st = 'drawing'; dc.at = now(); dc.utid = String(j.value); saveS();
+          L('直连：completeTask 成功 userTaskId=' + dc.utid + '，接着 luckDraw 发奖');
+          var u3 = dcQuery('draw', null, window.__MWA_QURL, dc.utid);
+          if (!u3) { S.dcDead = 1; L('直连：拼不出 luckDraw'); saveS(); return; }
+          dcGet(u3, function (st3, j3) {
+            if (j3 && j3.code === 0) {
+              var pi = (j3.value && j3.value.prizeInfo) || {};
+              dc.st = 'won'; dc.at = now();
+              var hh = toHours(pi.prizeName || '');
+              L('直连：luckDraw 成功 prize=' + (pi.prizeName || '') + ' desc=' + (pi.prizeDesc || '') + ' amount=' + pi.amount + ' -> ' + hh + 'h');
+              if (hh > 0) {
+                S.claimH = hh; S.claim = String(pi.prizeName || '');
+                S.grewTotal = Math.round(((S.grewTotal || 0) + hh) * 10) / 10;
+                try { CLAIMNUM(S.grewTotal); } catch (e) {}
+              }
+              S.coolUntil = now() + 20000; S.wantReload = 1; S.reloadAt = now() + 2500;
+              saveS();
+            } else {
+              dc.st = 'dead'; S.dcDead = 1; L('直连：luckDraw 失败 ' + (j3 ? j3.code + ' ' + j3.error : ''));
+              saveS();
+            }
+          });
+        } else { dc.st = 'dead'; S.dcDead = 1; L('直连：completeTask 失败 ' + (j ? j.code + ' ' + j.error : '')); saveS(); }
+      });
+      return true;
+    }
+    if (dc.st === 'completing') { if (t - dc.at > 15000) { dc.st = 'dead'; S.dcDead = 1; saveS(); } return true; }
+    if (dc.st === 'drawing') { if (t - dc.at > 15000) { dc.st = 'dead'; S.dcDead = 1; saveS(); } return true; }
+    return false;
+  }
+
   // ---------------- 抓包 ----------------
   if (!window.__MWA_NET) {
     window.__MWA_NET = 1;
@@ -108,6 +266,7 @@
                   req: body == null ? '' : String(body).slice(0, 4000),
                   res: String(res).slice(0, 8000) });
             try { tripBalance(self.__mwaU, res); } catch (e) {}
+            try { noteNet(self.__mwaU, res); } catch (e) {}
           });
           self.addEventListener('error', function () {
             CAP({ k: 'xhr', t: now(), m: self.__mwaM, u: String(self.__mwaU), st: -1, ms: now() - t0 });
@@ -137,6 +296,7 @@
                   CAP({ k: 'fetch', t: now(), u: String(u), st: r.status, ms: now() - t0,
                         h: hd, req: body, res: String(t).slice(0, 8000) });
                   try { tripBalance(u, t); } catch (e) {}
+                  try { noteNet(u, t); } catch (e) {}
                 }, function () {});
               } catch (e) {}
             }, function () { CAP({ k: 'fetch', t: now(), u: String(u), st: -1, ms: now() - t0 }); });
@@ -336,7 +496,8 @@
         offPage: S.offPage, riskReported: S.riskReported,
         balFirst: S.balFirst, balLast: S.balLast,
         grewTotal: S.grewTotal, coolUntil: S.coolUntil, doneSeenAt: S.doneSeenAt,
-        offAt: S.offAt, wantReload: S.wantReload, reloadAt: S.reloadAt
+        offAt: S.offAt, wantReload: S.wantReload, reloadAt: S.reloadAt,
+        dc: S.dc, dcDead: S.dcDead
       }));
     } catch (e) {}
   }
@@ -815,6 +976,8 @@
 
     if (target) {
       var tNow2 = now();
+      // 「看X秒 领会员」这类要跳外部 App 的任务：不点按钮，走不跳转直连（自己发 clickTask→completeTask→luckDraw）
+      if (directTick(targetTx)) return;
       // 领够几轮就收，别一直空转
       if ((S.rounds || 0) >= 12) {
         say('领了几轮，收尾');
